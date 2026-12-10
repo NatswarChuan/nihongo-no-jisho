@@ -205,6 +205,9 @@ export const SEED_HISTORY: HistoryItem[] = [
           vi_du_tieng_viet: 'Mỗi ngày tôi đều học tiếng Nhật ở trong phòng.',
         },
       ],
+      qua_trinh_suy_luan:
+        '**Nhận diện đầu vào**: Chuỗi 「図書館で日本語を勉強しています」 là một câu tiếng Nhật hoàn chỉnh có cấu trúc Địa điểm + で + Tân ngữ + を + Động từ thể tiếp diễn.\n\n**Phân tích ngữ pháp & từ loại**: Trợ từ 「で」 đánh dấu địa điểm diễn ra hành động (図書館), trợ từ 「を」 nối tân ngữ (日本語) với động từ nhóm III 「勉強する」 đang chia ở thể 「〜ています」 diễn tả hành động đang diễn ra.\n\n**Chọn cụm từ luyện viết Kanji**: Lược bỏ trợ từ 「で」, 「を」 và phần đuôi 「しています」, tách câu thành 3 cụm từ Kanji trọng tâm là 「図書館」, 「日本語」 và 「勉強」 để người học luyện nét từng phần rõ ràng.',
+      thoi_gian_suy_luan_ms: 2800,
     },
   },
   {

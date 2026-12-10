@@ -20,6 +20,7 @@ import {
 } from './services/indexedDb';
 import { extractKanjiChars, mergeHistoryEntries } from './utils/japanese';
 import { speakJapanese } from './utils/speech';
+import type { ThinkingProgressSnapshot } from './utils/thinkingStream';
 import { TopBar } from './components/TopBar';
 import { HistorySidebar } from './components/HistorySidebar';
 import { DictionaryResultView } from './components/DictionaryResultView';
@@ -49,6 +50,7 @@ export function App() {
   const [customStrokeText, setCustomStrokeText] = useState<string | null>(null);
   const [lastQuery, setLastQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [thinkingProgress, setThinkingProgress] = useState<ThinkingProgressSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Modals
@@ -68,6 +70,7 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -174,9 +177,37 @@ export function App() {
         }
       }
 
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const startedAt = Date.now();
       setIsLoading(true);
+      setThinkingProgress({
+        query: term,
+        phase: 'connecting',
+        thoughtText: '',
+        answerBuffer: '',
+        startedAt,
+      });
+
       try {
-        const entry = await analyzeJapaneseQuery(term, activeDomain);
+        const entry = await analyzeJapaneseQuery(term, activeDomain, {
+          signal: controller.signal,
+          onUpdate: (update) => {
+            if (controller.signal.aborted) return;
+            setThinkingProgress((prev) => ({
+              query: term,
+              startedAt: prev?.startedAt ?? startedAt,
+              phase: update.phase,
+              thoughtText: update.thoughtText,
+              answerBuffer: update.answerBuffer,
+              retryingNote: update.retryingNote,
+            }));
+          },
+        });
+        if (controller.signal.aborted) return;
+
         const historyKey = entry.tu_tieng_nhat || term;
         setActiveEntry(entry);
         setActiveKey(historyKey);
@@ -189,6 +220,10 @@ export function App() {
           return [...withoutDup, savedRecord];
         });
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          showNotice('Đã hủy yêu cầu phân tích.');
+          return;
+        }
         if (err instanceof MissingApiKeyError) {
           setApiKeyModal({
             open: true,
@@ -198,13 +233,22 @@ export function App() {
         }
         setError(err instanceof Error ? err.message : 'Lỗi khi phân tích nội dung.');
       } finally {
-        setIsLoading(false);
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          setIsLoading(false);
+          setThinkingProgress(null);
+        }
       }
     },
     [domain, history, showNotice]
   );
 
+  const handleCancelSearch = useCallback(() => {
+    abortControllerRef.current?.abort();
+  }, []);
+
   const handleSelectHistory = useCallback((item: HistoryItem) => {
+    abortControllerRef.current?.abort();
     setActiveView('dictionary');
     setError(null);
     setQueryInput(item.tu);
@@ -530,9 +574,11 @@ export function App() {
               <DictionaryResultView
                 entry={activeEntry}
                 isLoading={isLoading}
+                thinkingProgress={thinkingProgress}
                 error={error}
                 lastQuery={lastQuery}
                 onRetry={() => executeSearch(lastQuery || queryInput, { forceRefresh: true })}
+                onCancelSearch={handleCancelSearch}
                 onRefreshEntry={handleRefreshCurrent}
                 onOpenKanjiModal={(chars, initialChar) => setKanjiModalState({ chars, initialChar })}
                 onLookupTerm={(term) => {

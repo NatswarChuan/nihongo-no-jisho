@@ -71,6 +71,8 @@ export interface DictionaryEntry {
   tach_tu_vung?: SentenceTokenItem[];
   ngu_phap?: GrammarPointItem[];
   cum_tu_luyen_viet?: WritingPracticeItem[];
+  qua_trinh_suy_luan?: string;
+  thoi_gian_suy_luan_ms?: number;
 }
 
 export interface HistoryItem {

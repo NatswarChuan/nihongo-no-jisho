@@ -1,6 +1,7 @@
 import {
   ApiError,
   GoogleGenAI,
+  ThinkingLevel,
   createPartFromBase64,
   createPartFromText,
   createUserContent,
@@ -10,6 +11,7 @@ import {
 } from '@google/genai';
 import type { DictionaryDomain, DictionaryEntry, KanjiDetail } from '../types/dictionary';
 import { extractJsonFromModelText, normalizeStudyEntry } from '../utils/japanese';
+import { extractPartsFromStreamChunk, type ThinkingPhase } from '../utils/thinkingStream';
 import { FIXED_GEMMA_MODEL, getStoredApiKey } from './apiKeyStorage';
 import {
   HANDWRITING_SCHEMA,
@@ -19,6 +21,18 @@ import {
   parseDataUrl,
 } from './genaiSchemas';
 import { getCachedSvgFromDb, setCachedSvgInDb } from './indexedDb';
+
+export interface AnalysisStreamUpdate {
+  phase: ThinkingPhase;
+  thoughtText: string;
+  answerBuffer: string;
+  retryingNote?: string;
+}
+
+export interface AnalyzeJapaneseOptions {
+  onUpdate?: (update: AnalysisStreamUpdate) => void;
+  signal?: AbortSignal;
+}
 
 export class MissingApiKeyError extends Error {
   constructor() {
@@ -77,8 +91,14 @@ function isUnsupportedConfigError(error: unknown): boolean {
       msg.includes('response_mime_type') ||
       msg.includes('response_schema') ||
       msg.includes('developer instruction') ||
-      msg.includes('system instruction'))
+      msg.includes('system instruction') ||
+      msg.includes('thinking') ||
+      msg.includes('include_thoughts'))
   );
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
 }
 
 function isNonRetryableError(error: unknown): boolean {
@@ -260,16 +280,249 @@ function formatAiError(error: unknown): Error {
   return new Error(raw || 'Đã xảy ra lỗi khi gọi mô hình Gemma.');
 }
 
+interface GemmaStreamCallOptions extends GemmaCallOptions {
+  onUpdate?: (update: AnalysisStreamUpdate) => void;
+  signal?: AbortSignal;
+}
+
+function createAbortError(): Error {
+  const err = new Error('Đã hủy yêu cầu phân tích.');
+  err.name = 'AbortError';
+  return err;
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) throw createAbortError();
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function consumeStreamResponse(
+  ai: GoogleGenAI,
+  targetModel: string,
+  contents: ContentListUnion,
+  config: GenerateContentConfig | undefined,
+  onUpdate?: (update: AnalysisStreamUpdate) => void,
+  signal?: AbortSignal
+): Promise<{ thoughtText: string; answerBuffer: string }> {
+  if (signal?.aborted) throw createAbortError();
+
+  const mergedConfig: GenerateContentConfig | undefined = signal
+    ? { ...(config ?? {}), abortSignal: signal }
+    : config;
+
+  const stream = await ai.models.generateContentStream({
+    model: targetModel,
+    contents,
+    config: mergedConfig,
+  });
+
+  let thoughtText = '';
+  let answerBuffer = '';
+
+  for await (const chunk of stream) {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    const { thoughtDelta, answerDelta } = extractPartsFromStreamChunk(chunk);
+    if (thoughtDelta) {
+      thoughtText += thoughtDelta;
+    }
+    if (answerDelta) {
+      answerBuffer += answerDelta;
+    }
+
+    const phase: ThinkingPhase = answerBuffer.trim().length > 0
+      ? 'structuring'
+      : thoughtText.trim().length > 0
+        ? 'thinking'
+        : 'connecting';
+
+    onUpdate?.({
+      phase,
+      thoughtText,
+      answerBuffer,
+    });
+  }
+
+  return { thoughtText, answerBuffer };
+}
+
+async function generateStreamWithGemma(
+  ai: GoogleGenAI,
+  initialModel: string,
+  options: GemmaStreamCallOptions
+): Promise<{ thoughtText: string; answerBuffer: string }> {
+  const modelQueue: string[] = [
+    initialModel,
+    ...GEMMA_FAILOVER_POOL.filter((m) => m !== initialModel),
+  ];
+
+  let discoveredExtra = false;
+  let lastError: unknown;
+  const retryDelaysMs = [0, 1200, 2400];
+
+  for (let round = 0; round < retryDelaysMs.length; round += 1) {
+    if (retryDelaysMs[round] > 0) {
+      options.onUpdate?.({
+        phase: 'connecting',
+        thoughtText: '',
+        answerBuffer: '',
+        retryingNote: 'Máy chủ đang bận, tự động thử kết nối lại luồng suy luận...',
+      });
+      await sleepWithAbort(retryDelaysMs[round], options.signal);
+    }
+
+    for (let i = 0; i < modelQueue.length; i += 1) {
+      if (options.signal?.aborted) throw createAbortError();
+      const targetModel = modelQueue[i];
+
+      try {
+        const result = await consumeStreamResponse(
+          ai,
+          targetModel,
+          options.contents,
+          options.config,
+          options.onUpdate,
+          options.signal
+        );
+        resolvedGemmaModel = targetModel;
+        return result;
+      } catch (error) {
+        if (isAbortError(error) || options.signal?.aborted) {
+          throw createAbortError();
+        }
+        lastError = error;
+
+        // Progressive config fallback: first drop thinkingConfig, then fall back to plain prompt if needed
+        if (isUnsupportedConfigError(error)) {
+          if (options.config?.thinkingConfig) {
+            try {
+              const { thinkingConfig: _unused, ...configWithoutThinking } = options.config;
+              const result = await consumeStreamResponse(
+                ai,
+                targetModel,
+                options.contents,
+                configWithoutThinking,
+                options.onUpdate,
+                options.signal
+              );
+              resolvedGemmaModel = targetModel;
+              return result;
+            } catch (noThinkingErr) {
+              if (isAbortError(noThinkingErr) || options.signal?.aborted) {
+                throw createAbortError();
+              }
+              lastError = noThinkingErr;
+              if (!isUnsupportedConfigError(noThinkingErr)) {
+                if (isNonRetryableError(noThinkingErr)) {
+                  throw formatAiError(noThinkingErr);
+                }
+                if (isOverloadError(noThinkingErr) || isNotFoundError(noThinkingErr)) {
+                  continue;
+                }
+                break;
+              }
+            }
+          }
+
+          if (options.plainFallbackContents) {
+            try {
+              const result = await consumeStreamResponse(
+                ai,
+                targetModel,
+                options.plainFallbackContents,
+                undefined,
+                options.onUpdate,
+                options.signal
+              );
+              resolvedGemmaModel = targetModel;
+              return result;
+            } catch (plainErr) {
+              if (isAbortError(plainErr) || options.signal?.aborted) {
+                throw createAbortError();
+              }
+              lastError = plainErr;
+              if (isNonRetryableError(plainErr)) {
+                throw formatAiError(plainErr);
+              }
+              if (isOverloadError(plainErr) || isNotFoundError(plainErr)) {
+                continue;
+              }
+              break;
+            }
+          }
+        }
+
+        if (isNonRetryableError(error)) {
+          throw formatAiError(error);
+        }
+
+        if (isNotFoundError(error)) {
+          if (!discoveredExtra) {
+            discoveredExtra = true;
+            const discovered = await resolveAvailableGemmaModels(ai);
+            for (const d of discovered) {
+              if (!modelQueue.includes(d)) {
+                modelQueue.push(d);
+              }
+            }
+          }
+          continue;
+        }
+
+        if (isOverloadError(error)) {
+          options.onUpdate?.({
+            phase: 'connecting',
+            thoughtText: '',
+            answerBuffer: '',
+            retryingNote: 'Đang tự động chuyển sang mô hình dự phòng do lưu lượng cao...',
+          });
+          continue;
+        }
+
+        break;
+      }
+    }
+  }
+
+  throw formatAiError(lastError);
+}
+
 /**
  * Unified Japanese study-reference analysis using official @google/genai
- * generateContent + systemInstruction + responseMimeType + responseSchema.
+ * generateContentStream + thinkingConfig (includeThoughts: true, ThinkingLevel.HIGH)
+ * + systemInstruction + responseMimeType + responseSchema.
  */
 export async function analyzeJapaneseQuery(
   query: string,
-  domain: DictionaryDomain = 'general'
+  domain: DictionaryDomain = 'general',
+  options?: AnalyzeJapaneseOptions
 ): Promise<DictionaryEntry> {
   const { ai, model } = await getAiClient();
-  const systemInstruction = buildStudySystemInstruction(domain);
+  const startedAt = Date.now();
+
+  options?.onUpdate?.({
+    phase: 'connecting',
+    thoughtText: '',
+    answerBuffer: '',
+  });
+
+  const systemInstruction = `${buildStudySystemInstruction(domain)}
+
+QUY TẮC SUY LUẬN (THINKING):
+- Trong phần suy nghĩ nội bộ, hãy trình bày ngắn gọn bằng tiếng Việt theo từng ý rõ ràng: (1) nhận diện từ/câu/tiếng Việt, (2) xác định nhóm động từ/tính từ hoặc cấu trúc ngữ pháp cốt lõi, (3) chọn lọc các cụm từ Kanji trọng tâm để luyện viết theo nét.`;
+
   const userContent = createUserContent([
     createPartFromText(`Phân tích chi tiết nội dung học tiếng Nhật sau: "${query}"`),
   ]);
@@ -280,23 +533,43 @@ export async function analyzeJapaneseQuery(
     ),
   ]);
 
-  const response = await generateWithGemma(ai, model, {
+  const { thoughtText, answerBuffer } = await generateStreamWithGemma(ai, model, {
     contents: userContent,
     config: {
       systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: STUDY_ENTRY_SCHEMA,
+      thinkingConfig: {
+        includeThoughts: true,
+        thinkingLevel: ThinkingLevel.HIGH,
+      },
     },
     plainFallbackContents,
+    onUpdate: options?.onUpdate,
+    signal: options?.signal,
   });
 
-  const rawText = (response.text ?? '').trim();
+  options?.onUpdate?.({
+    phase: 'finalizing',
+    thoughtText,
+    answerBuffer,
+  });
+
+  const rawText = answerBuffer.trim();
   if (!rawText) {
     throw new Error('Không nhận được dữ liệu phản hồi từ Gemma.');
   }
 
   const parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(rawText);
-  return normalizeStudyEntry(parsed, query);
+  const entry = normalizeStudyEntry(parsed, query);
+  const trimmedThought = thoughtText.trim();
+  const elapsedMs = Date.now() - startedAt;
+
+  return {
+    ...entry,
+    ...(trimmedThought ? { qua_trinh_suy_luan: trimmedThought } : {}),
+    thoi_gian_suy_luan_ms: elapsedMs,
+  };
 }
 
 /**

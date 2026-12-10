@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeThinkingStages,
+  extractPartialStudyPreview,
+  extractPartsFromStreamChunk,
+  formatDurationSeconds,
+  parseThoughtBlocks,
+} from './thinkingStream';
+
+test('extractPartsFromStreamChunk separates thought parts from answer text parts', () => {
+  const chunk = {
+    candidates: [
+      {
+        content: {
+          parts: [
+            { text: 'Bước 1: Xác định đây là câu tiếng Nhật.\n', thought: true },
+            { text: '{"tu_tieng_nhat": "食べる"', thought: false },
+          ],
+        },
+      },
+    ],
+    text: '{"tu_tieng_nhat": "食べる"',
+  };
+
+  const result = extractPartsFromStreamChunk(chunk);
+  assert.equal(result.thoughtDelta, 'Bước 1: Xác định đây là câu tiếng Nhật.\n');
+  assert.equal(result.answerDelta, '{"tu_tieng_nhat": "食べる"');
+});
+
+test('extractPartsFromStreamChunk falls back to chunk.text when candidates parts are absent', () => {
+  const result = extractPartsFromStreamChunk({ text: '{"tu_tieng_nhat":"勉強"}' });
+  assert.equal(result.thoughtDelta, '');
+  assert.equal(result.answerDelta, '{"tu_tieng_nhat":"勉強"}');
+});
+
+test('parseThoughtBlocks splits headings and strips inline markdown cleanly', () => {
+  const raw = `**Phân loại đầu vào**
+Đây là một câu tiếng Nhật hoàn chỉnh ở thể lịch sự.
+
+**Cấu trúc ngữ pháp**: Xác định trợ từ \`で\` chỉ địa điểm và mẫu \`〜ています\`.
+
+- Tách cụm từ luyện viết Kanji: **図書館**, **日本語**, **勉強**.`;
+
+  const blocks = parseThoughtBlocks(raw);
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].heading, 'Phân loại đầu vào');
+  assert.equal(blocks[0].body, 'Đây là một câu tiếng Nhật hoàn chỉnh ở thể lịch sự.');
+  assert.equal(blocks[1].heading, 'Cấu trúc ngữ pháp');
+  assert.equal(blocks[1].body, 'Xác định trợ từ で chỉ địa điểm và mẫu 〜ています.');
+  assert.equal(blocks[2].heading, undefined);
+  assert.equal(blocks[2].body, '• Tách cụm từ luyện viết Kanji: 図書館, 日本語, 勉強.');
+});
+
+test('extractPartialStudyPreview extracts completed JSON fields mid-stream without throwing', () => {
+  const partialJson = `{
+    "loai_dau_vao": "sentence",
+    "tu_tieng_nhat": "今日、上野公園で会いました。",
+    "cach_doc": "きょう、うえのこうえんで あいました。",
+    "nghia_tieng_viet": "Hôm nay tôi đã gặp ở công viên Ueno.",
+    "tu_loai": "Câu trần thuật",
+    "cap_do_jlpt": "N4",
+    "tach_tu_vung": [{"tu_vung": "今日", "cach_doc": "きょう"}],
+    "cum_tu_luyen_viet": [{"cum_tu": "上野公園"`;
+
+  const preview = extractPartialStudyPreview(partialJson);
+  assert.equal(preview.loai_dau_vao, 'sentence');
+  assert.equal(preview.tu_tieng_nhat, '今日、上野公園で会いました。');
+  assert.equal(preview.nghia_tieng_viet, 'Hôm nay tôi đã gặp ở công viên Ueno.');
+  assert.equal(preview.cap_do_jlpt, 'N4');
+  assert.ok(preview.detectedSections.includes('Tách từ vựng'));
+  assert.ok(preview.detectedSections.includes('Cụm từ luyện viết Kanji'));
+});
+
+test('computeThinkingStages transitions cleanly from connecting -> thinking -> structuring -> done', () => {
+  const emptyPreview = extractPartialStudyPreview('');
+  const connectingStages = computeThinkingStages('connecting', '', '', emptyPreview);
+  assert.equal(connectingStages[0].status, 'active');
+  assert.equal(connectingStages[1].status, 'pending');
+
+  const thinkingStages = computeThinkingStages(
+    'thinking',
+    'Đang xác định nhóm động từ 食べる (nhóm II).\n\nKiểm tra các thể chia cơ bản.',
+    '',
+    emptyPreview
+  );
+  assert.equal(thinkingStages[0].status, 'done');
+  assert.equal(thinkingStages[1].status, 'active');
+  assert.match(thinkingStages[1].detail, /2 luận điểm/);
+
+  const previewWithWriting = extractPartialStudyPreview(
+    '{"loai_dau_vao":"word","chia_the":[{"ten_the":"て形"}],"cum_tu_luyen_viet":[{"cum_tu":"食べる"}]}'
+  );
+  const structuringStages = computeThinkingStages(
+    'structuring',
+    'Suy luận xong.',
+    '{"loai_dau_vao":"word"}',
+    previewWithWriting
+  );
+  assert.equal(structuringStages[1].status, 'done');
+  assert.equal(structuringStages[2].status, 'active');
+  assert.equal(structuringStages[3].status, 'active');
+
+  const doneStages = computeThinkingStages('done', 'Suy luận xong.', '{}', previewWithWriting);
+  assert.ok(doneStages.every((s) => s.status === 'done'));
+});
+
+test('formatDurationSeconds renders 1-decimal tabular seconds', () => {
+  assert.equal(formatDurationSeconds(0), '0.0s');
+  assert.equal(formatDurationSeconds(1450), '1.5s');
+  assert.equal(formatDurationSeconds(3210), '3.2s');
+});

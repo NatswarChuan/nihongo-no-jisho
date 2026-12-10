@@ -2,13 +2,17 @@ import { BookOpen, ExternalLink, RefreshCw, Volume2 } from 'lucide-react';
 import type { DictionaryEntry } from '../types/dictionary';
 import { extractKanjiChars, normalizeExamples } from '../utils/japanese';
 import { speakJapanese } from '../utils/speech';
+import type { ThinkingProgressSnapshot } from '../utils/thinkingStream';
+import { AgentThinkingPanel, ThinkingTraceDisclosure } from './AgentThinkingPanel';
 
 interface DictionaryResultViewProps {
   entry: DictionaryEntry | null;
   isLoading: boolean;
+  thinkingProgress: ThinkingProgressSnapshot | null;
   error: string | null;
   lastQuery: string;
   onRetry: () => void;
+  onCancelSearch: () => void;
   onRefreshEntry: () => void;
   onOpenKanjiModal: (kanjiChars: string[], initialChar?: string) => void;
   onLookupTerm: (term: string) => void;
@@ -18,9 +22,11 @@ interface DictionaryResultViewProps {
 export function DictionaryResultView({
   entry,
   isLoading,
+  thinkingProgress,
   error,
   lastQuery,
   onRetry,
+  onCancelSearch,
   onRefreshEntry,
   onOpenKanjiModal,
   onLookupTerm,
@@ -34,21 +40,14 @@ export function DictionaryResultView({
   };
 
   if (isLoading) {
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex flex-col items-center justify-center gap-3 rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-slate-900"
-      >
-        <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-700 dark:border-slate-700 dark:border-t-indigo-400" />
-        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-          AI đang tự nhận diện và phân tích chi tiết cho &ldquo;{lastQuery}&rdquo;...
-        </p>
-        <p className="text-xs text-slate-400 dark:text-slate-500">
-          Phân loại từ loại, chia thể, tách từ vựng và giải thích ngữ pháp
-        </p>
-      </div>
-    );
+    const activeProgress: ThinkingProgressSnapshot = thinkingProgress ?? {
+      query: lastQuery,
+      phase: 'connecting',
+      thoughtText: '',
+      answerBuffer: '',
+      startedAt: Date.now(),
+    };
+    return <AgentThinkingPanel progress={activeProgress} onCancel={onCancelSearch} />;
   }
 
   if (error) {
@@ -122,29 +121,49 @@ export function DictionaryResultView({
           </h1>
 
           {/* Reading · Romaji · Hán-Việt */}
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600 dark:text-slate-300">
-            {entry.cach_doc && (
-              <span className="font-jp font-medium text-indigo-700 dark:text-indigo-400">
-                {entry.cach_doc}
-              </span>
-            )}
-            {entry.romaji && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+          {isSentence ? (
+            <div className="mt-2 space-y-1 text-sm text-slate-600 dark:text-slate-300">
+              {entry.cach_doc && (
+                <p className="font-jp font-medium leading-relaxed text-indigo-700 dark:text-indigo-400 break-words">
+                  {entry.cach_doc}
+                </p>
+              )}
+              {entry.romaji && (
+                <p className="font-mono text-xs leading-relaxed text-slate-500 dark:text-slate-400 break-words">
                   {entry.romaji}
-                </span>
-              </>
-            )}
-            {entry.am_han_viet && entry.am_han_viet !== 'Không có' && (
-              <>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="font-medium tracking-wide text-slate-600 dark:text-slate-300">
+                </p>
+              )}
+              {entry.am_han_viet && entry.am_han_viet !== 'Không có' && (
+                <p className="text-xs font-medium tracking-wide text-slate-600 dark:text-slate-300 break-words">
                   {entry.am_han_viet}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600 dark:text-slate-300">
+              {entry.cach_doc && (
+                <span className="font-jp font-medium text-indigo-700 dark:text-indigo-400">
+                  {entry.cach_doc}
                 </span>
-              </>
-            )}
-          </div>
+              )}
+              {entry.romaji && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {entry.romaji}
+                  </span>
+                </>
+              )}
+              {entry.am_han_viet && entry.am_han_viet !== 'Không có' && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="font-medium tracking-wide text-slate-600 dark:text-slate-300">
+                    {entry.am_han_viet}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Grammatical classification metadata (Word class · Group · JLPT) */}
           {(entry.tu_loai || entry.cap_do_jlpt) && (
@@ -210,6 +229,15 @@ export function DictionaryResultView({
           </a>
         </div>
       </div>
+
+      {/* Collapsible AI Reasoning Trace (when generated via Thinking Mode) */}
+      {entry.qua_trinh_suy_luan && (
+        <ThinkingTraceDisclosure
+          key={entry.tu_tieng_nhat}
+          thoughtText={entry.qua_trinh_suy_luan}
+          durationMs={entry.thoi_gian_suy_luan_ms}
+        />
+      )}
 
       {/* Primary Vietnamese Meaning & Study Note */}
       <section className="mt-5">
