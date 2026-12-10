@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeThinkingStages,
+  detectRepetitionLoop,
   extractPartialStudyPreview,
   extractPartsFromStreamChunk,
   formatDurationSeconds,
@@ -124,4 +125,42 @@ test('formatDurationSeconds renders 1-decimal tabular seconds', () => {
   assert.equal(formatDurationSeconds(0), '0.0s');
   assert.equal(formatDurationSeconds(1450), '1.5s');
   assert.equal(formatDurationSeconds(3210), '3.2s');
+});
+
+test('detectRepetitionLoop catches Gemma 4 _api_api_api collapse and ignores valid Japanese JSON', () => {
+  const apiLoop =
+    '{"tu_tieng_nhat": "女優", "ghi_chu_hoc_tap": "_api_api_api_api_api_api_api_api_api_api_api_api_api';
+  const apiRes = detectRepetitionLoop(apiLoop);
+  assert.equal(apiRes.detected, true);
+  assert.equal(apiRes.pattern, '_api');
+
+  const charLoop = '{"tu_tieng_nhat": "のののののののののののののののののののののののの';
+  const charRes = detectRepetitionLoop(charLoop);
+  assert.equal(charRes.detected, true);
+
+  const phraseLoop =
+    '{"vi_du": [{"vi_du_tieng_nhat": "食べます。食べます。食べます。食べます。食べます。食べます。食べます。';
+  const phraseRes = detectRepetitionLoop(phraseLoop);
+  assert.equal(phraseRes.detected, true);
+
+  const validJson = JSON.stringify({
+    loai_dau_vao: 'word',
+    tu_tieng_nhat: '食べる',
+    cach_doc: 'たべる',
+    romaji: 'taberu',
+    am_han_viet: 'THỰC',
+    tu_loai: 'Động từ nhóm II (Ichidan)',
+    nhom_tu: 'Nhóm II (一段)',
+    cap_do_jlpt: 'N5',
+    nghia_tieng_viet: 'Ăn',
+    ghi_chu_hoc_tap: 'Bỏ る để chia thể ます, て, ない, た.',
+    chia_the: [
+      { ten_the: '辞書形', dang_chia: '食べる', cach_doc: 'たべる', y_nghia: 'Ăn' },
+      { ten_the: 'ます形', dang_chia: '食べます', cach_doc: 'たべます', y_nghia: 'Ăn (lịch sự)' },
+      { ten_the: 'て形', dang_chia: '食べて', cach_doc: 'たべて', y_nghia: 'Ăn rồi' },
+      { ten_the: 'ない形', dang_chia: '食べない', cach_doc: 'たべない', y_nghia: 'Không ăn' },
+      { ten_the: 'た形', dang_chia: '食べた', cach_doc: 'たべた', y_nghia: 'Đã ăn' },
+    ],
+  });
+  assert.equal(detectRepetitionLoop(validJson).detected, false);
 });

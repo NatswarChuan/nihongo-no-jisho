@@ -1,4 +1,4 @@
-import { Type, type Schema } from '@google/genai';
+import { ThinkingLevel, Type, type Schema } from '@google/genai';
 import {
   DEFAULT_ANALYSIS_FILTERS,
   type AnalysisFilterKey,
@@ -204,6 +204,108 @@ export const ALL_FILTER_KEYS: readonly AnalysisFilterKey[] = [
 
 export function getEnabledFilterKeys(filters: AnalysisFilters): AnalysisFilterKey[] {
   return ALL_FILTER_KEYS.filter((key) => Boolean(filters[key]));
+}
+
+/**
+ * Gemma 4 models officially support ONLY ThinkingLevel.MINIMAL and ThinkingLevel.HIGH.
+ * Passing LOW or MEDIUM triggers 400 INVALID_ARGUMENT on gemma-4-26b-a4b-it / gemma-4-31b-it.
+ */
+export function selectGemmaThinkingLevel(enabledFilterCount: number): ThinkingLevel {
+  return enabledFilterCount >= 3 ? ThinkingLevel.HIGH : ThinkingLevel.MINIMAL;
+}
+
+/**
+ * Computes a safe upper bound for maxOutputTokens (which includes thinking + answer tokens)
+ * so responses stay fast and cannot run away into infinite repetition loops.
+ */
+export function selectGemmaMaxOutputTokens(
+  enabledFilterCount: number,
+  thinkingLevel: ThinkingLevel
+): number {
+  if (thinkingLevel === ThinkingLevel.HIGH) {
+    return enabledFilterCount >= 5 ? 4096 : 3072;
+  }
+  if (enabledFilterCount === 0) return 1024;
+  return 2048;
+}
+
+/**
+ * Builds a concise JSON structure template matching ONLY the active user filters.
+ * Used as explicit formatting guidance when running without strict responseSchema grammar lock.
+ */
+export function buildCompactJsonTemplate(
+  filters: AnalysisFilters = DEFAULT_ANALYSIS_FILTERS
+): string {
+  const shape: Record<string, unknown> = {
+    loai_dau_vao: 'word | sentence | vn_to_jp',
+    van_ban_goc: 'string (nếu tiếng Việt hoặc từ đã chia thể)',
+    tu_tieng_nhat: 'string',
+    cach_doc: 'string (Hiragana/Katakana)',
+    romaji: 'string',
+    am_han_viet: 'string (chữ HOA hoặc "Không có")',
+    tu_loai: 'string',
+    nhom_tu: 'string',
+    cap_do_jlpt: 'N5 | N4 | N3 | N2 | N1',
+    nghia_tieng_viet: 'string',
+    ghi_chu_hoc_tap: 'string (1 câu ngắn)',
+  };
+
+  if (filters.chia_the) {
+    shape.chia_the = [
+      { ten_the: 'string', dang_chia: 'string', cach_doc: 'string', y_nghia: 'string' },
+    ];
+  }
+  if (filters.tach_tu_vung) {
+    shape.tach_tu_vung = [
+      {
+        tu_vung: 'string',
+        dang_tu_dien: 'string',
+        cach_doc: 'string',
+        tu_loai: 'string',
+        y_nghia: 'string',
+        vai_tro: 'string',
+      },
+    ];
+  }
+  if (filters.ngu_phap) {
+    shape.ngu_phap = [
+      {
+        cau_truc: 'string',
+        cap_do: 'string',
+        y_nghia: 'string',
+        giai_thich: 'string',
+        vi_du: 'string',
+      },
+    ];
+  }
+  if (filters.luyen_viet) {
+    shape.cum_tu_luyen_viet = [
+      { cum_tu: 'string (1-5 ký tự)', cach_doc: 'string', y_nghia: 'string' },
+    ];
+  }
+  if (filters.giai_thich_n5) {
+    shape.giai_thich = [
+      {
+        giai_thich_tieng_nhat: 'string',
+        phien_am_hiragana: 'string',
+        giai_thich_tieng_viet: 'string',
+        danh_sach_tat_ca_tu_vung: [
+          { tu_vung: 'string', cach_doc: 'string', y_nghia: 'string' },
+        ],
+      },
+    ];
+  }
+  if (filters.vi_du) {
+    shape.vi_du = [
+      {
+        vi_du_tieng_nhat: 'string',
+        phien_am_hiragana: 'string',
+        vi_du_tieng_viet: 'string',
+      },
+    ];
+  }
+
+  return JSON.stringify(shape, null, 2);
 }
 
 /**

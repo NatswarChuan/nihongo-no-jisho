@@ -333,3 +333,58 @@ export function formatDurationSeconds(ms: number): string {
   const tenths = Math.round(safeMs / 100) / 10;
   return `${tenths.toFixed(1)}s`;
 }
+
+export interface RepetitionLoopDetection {
+  detected: boolean;
+  pattern?: string;
+  repeats?: number;
+}
+
+/**
+ * Detects degenerate LLM token repetition loops (such as Gemma 4 MoE emitting
+ * "_api_api_api_api..." or repeated punctuation/phrases) in a streaming buffer
+ * so the client can abort and recover in < 1s instead of hanging for minutes.
+ */
+export function detectRepetitionLoop(text: string): RepetitionLoopDetection {
+  if (!text || text.length < 40) {
+    return { detected: false };
+  }
+
+  // Inspect only the tail window so per-chunk checks stay O(1) and fast
+  const tail = text.length > 320 ? text.slice(-320) : text;
+
+  // Catch extreme whitespace-only runaways (e.g., 100+ spaces/newlines in a row)
+  if (/\s{100,}$/.test(tail)) {
+    return { detected: true, pattern: '<whitespace>', repeats: 100 };
+  }
+
+  const maxPatternLen = Math.min(48, Math.floor(tail.length / 5));
+
+  for (let len = 1; len <= maxPatternLen; len += 1) {
+    const pattern = tail.slice(tail.length - len);
+    // Ignore pure whitespace patterns here (handled above with a higher threshold)
+    if (pattern.trim().length === 0) continue;
+
+    // Count consecutive occurrences of `pattern` working backwards from the end of `tail`
+    let repeats = 1;
+    let cursor = tail.length - len * 2;
+    while (cursor >= 0 && tail.slice(cursor, cursor + len) === pattern) {
+      repeats += 1;
+      cursor -= len;
+    }
+
+    const coveredChars = repeats * len;
+    const minRepeats = len <= 2 ? 14 : len <= 8 ? 7 : 5;
+    const minCoveredChars = len <= 2 ? 16 : 28;
+
+    if (repeats >= minRepeats && coveredChars >= minCoveredChars) {
+      return {
+        detected: true,
+        pattern,
+        repeats,
+      };
+    }
+  }
+
+  return { detected: false };
+}

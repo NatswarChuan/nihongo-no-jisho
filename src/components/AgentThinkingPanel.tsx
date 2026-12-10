@@ -247,12 +247,12 @@ export function AgentThinkingPanel({ progress, onCancel }: AgentThinkingPanelPro
               })
             ) : progress.phase === 'structuring' || progress.phase === 'finalizing' ? (
               <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                AI đã hoàn tất phân tích nội bộ và đang trực tiếp tổng hợp bảng chia thể, tách từ vựng, giải thích ngữ pháp và cụm từ luyện viết Kanji.
+                AI đang tổng hợp và định dạng kết quả theo đúng các mục bạn đã chọn.
               </p>
             ) : (
               <div className="space-y-2.5 py-1">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Đang mở luồng suy luận chuyên sâu để phân loại từ, kiểm tra ngữ pháp và tách cụm viết Kanji...
+                  Đang kết nối và phân tích nội dung tra cứu theo bộ lọc đã chọn...
                 </p>
                 <div className="space-y-2" aria-hidden="true">
                   <div className="h-2.5 w-11/12 rounded bg-slate-200/80 dark:bg-slate-800 animate-pulse" />

@@ -1,15 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import { DEFAULT_ANALYSIS_FILTERS } from '../types/dictionary';
 import { entrySatisfiesFilters } from '../utils/japanese';
 import {
   HANDWRITING_SCHEMA,
   OCR_SCHEMA,
   STUDY_ENTRY_SCHEMA,
+  buildCompactJsonTemplate,
   buildStudyEntrySchema,
   buildStudySystemInstruction,
   parseDataUrl,
+  selectGemmaMaxOutputTokens,
+  selectGemmaThinkingLevel,
 } from './genaiSchemas';
 
 test('STUDY_ENTRY_SCHEMA uses official @google/genai Type enums and required fields', () => {
@@ -48,6 +51,48 @@ test('buildStudyEntrySchema omits unchecked sections to keep payload minimal and
   assert.equal(customSchema.properties?.giai_thich, undefined);
   assert.equal(customSchema.properties?.vi_du, undefined);
   assert.equal(customSchema.properties?.cum_tu_luyen_viet, undefined);
+});
+
+test('selectGemmaThinkingLevel only emits Gemma 4 supported tiers (MINIMAL or HIGH)', () => {
+  for (let count = 0; count <= 6; count += 1) {
+    const level = selectGemmaThinkingLevel(count);
+    assert.ok(
+      level === ThinkingLevel.MINIMAL || level === ThinkingLevel.HIGH,
+      `Unexpected Gemma 4 thinkingLevel: ${level}`
+    );
+  }
+  assert.equal(selectGemmaThinkingLevel(0), ThinkingLevel.MINIMAL);
+  assert.equal(selectGemmaThinkingLevel(2), ThinkingLevel.MINIMAL);
+  assert.equal(selectGemmaThinkingLevel(3), ThinkingLevel.HIGH);
+  assert.equal(selectGemmaThinkingLevel(6), ThinkingLevel.HIGH);
+});
+
+test('selectGemmaMaxOutputTokens caps token budget tightly for fast and deep lookups', () => {
+  assert.equal(selectGemmaMaxOutputTokens(0, ThinkingLevel.MINIMAL), 1024);
+  assert.equal(selectGemmaMaxOutputTokens(2, ThinkingLevel.MINIMAL), 2048);
+  assert.equal(selectGemmaMaxOutputTokens(3, ThinkingLevel.HIGH), 3072);
+  assert.equal(selectGemmaMaxOutputTokens(6, ThinkingLevel.HIGH), 4096);
+});
+
+test('buildCompactJsonTemplate returns valid JSON containing only selected filter keys', () => {
+  const minimalObj = JSON.parse(buildCompactJsonTemplate(DEFAULT_ANALYSIS_FILTERS)) as Record<
+    string,
+    unknown
+  >;
+  assert.ok(minimalObj.tu_tieng_nhat);
+  assert.equal(minimalObj.chia_the, undefined);
+  assert.equal(minimalObj.giai_thich, undefined);
+
+  const customObj = JSON.parse(
+    buildCompactJsonTemplate({
+      ...DEFAULT_ANALYSIS_FILTERS,
+      giai_thich_n5: true,
+      vi_du: true,
+    })
+  ) as Record<string, unknown>;
+  assert.ok(Array.isArray(customObj.giai_thich));
+  assert.ok(Array.isArray(customObj.vi_du));
+  assert.equal(customObj.ngu_phap, undefined);
 });
 
 test('entrySatisfiesFilters invalidates cache when user enables a filter missing from cached entry', () => {

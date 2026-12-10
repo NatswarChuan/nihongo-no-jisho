@@ -17,15 +17,22 @@ import {
   type KanjiDetail,
 } from '../types/dictionary';
 import { extractJsonFromModelText, normalizeStudyEntry } from '../utils/japanese';
-import { extractPartsFromStreamChunk, type ThinkingPhase } from '../utils/thinkingStream';
+import {
+  detectRepetitionLoop,
+  extractPartsFromStreamChunk,
+  type ThinkingPhase,
+} from '../utils/thinkingStream';
 import { FIXED_GEMMA_MODEL, getStoredApiKey } from './apiKeyStorage';
 import {
   HANDWRITING_SCHEMA,
   OCR_SCHEMA,
+  buildCompactJsonTemplate,
   buildStudyEntrySchema,
   buildStudySystemInstruction,
   getEnabledFilterKeys,
   parseDataUrl,
+  selectGemmaMaxOutputTokens,
+  selectGemmaThinkingLevel,
 } from './genaiSchemas';
 import { getCachedSvgFromDb, setCachedSvgInDb } from './indexedDb';
 
@@ -49,9 +56,43 @@ export class MissingApiKeyError extends Error {
   }
 }
 
+class RepetitionLoopError extends Error {
+  readonly pattern?: string;
+
+  constructor(pattern?: string) {
+    super(
+      pattern
+        ? `Mô hình gặp lỗi lặp chuỗi bất thường ("${pattern.slice(0, 20)}").`
+        : 'Mô hình gặp lỗi lặp chuỗi bất thường.'
+    );
+    this.name = 'RepetitionLoopError';
+    this.pattern = pattern;
+  }
+}
+
+interface ModelCapabilityState {
+  avoidStrictSchema?: boolean;
+  avoidIncludeThoughts?: boolean;
+  avoidThinkingConfig?: boolean;
+}
+
 const GEMMA_FAILOVER_POOL = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it'] as const;
+const MAX_STREAM_ANSWER_CHARS = 24_000;
+const MAX_STREAM_THOUGHT_CHARS = 16_000;
+const STREAM_CHUNK_TIMEOUT_MS = 35_000;
+
 let resolvedGemmaModel: string = FIXED_GEMMA_MODEL;
 let cachedClient: { apiKey: string; ai: GoogleGenAI } | null = null;
+const modelCapabilities = new Map<string, ModelCapabilityState>();
+
+function getModelCapability(modelName: string): ModelCapabilityState {
+  let state = modelCapabilities.get(modelName);
+  if (!state) {
+    state = {};
+    modelCapabilities.set(modelName, state);
+  }
+  return state;
+}
 
 async function getAiClient(): Promise<{ ai: GoogleGenAI; model: string }> {
   const apiKey = await getStoredApiKey();
@@ -185,12 +226,14 @@ async function generateWithGemma(
 
   let discoveredExtra = false;
   let lastError: unknown;
-  const retryDelaysMs = [0, 1200, 2400];
+  const retryDelaysMs = [0, 1200];
 
   for (let round = 0; round < retryDelaysMs.length; round += 1) {
     if (retryDelaysMs[round] > 0) {
       await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[round]));
     }
+
+    let encounteredOverload = false;
 
     for (let i = 0; i < modelQueue.length; i += 1) {
       const targetModel = modelQueue[i];
@@ -211,6 +254,9 @@ async function generateWithGemma(
               await ai.models.generateContent({
                 model: targetModel,
                 contents: options.plainFallbackContents,
+                config: options.config?.maxOutputTokens
+                  ? { maxOutputTokens: options.config.maxOutputTokens }
+                  : undefined,
               });
             resolvedGemmaModel = targetModel;
             return fallbackResponse;
@@ -219,7 +265,11 @@ async function generateWithGemma(
             if (isNonRetryableError(fallbackError)) {
               throw formatAiError(fallbackError);
             }
-            if (isOverloadError(fallbackError) || isNotFoundError(fallbackError)) {
+            if (isOverloadError(fallbackError)) {
+              encounteredOverload = true;
+              continue;
+            }
+            if (isNotFoundError(fallbackError)) {
               continue;
             }
             break;
@@ -244,11 +294,16 @@ async function generateWithGemma(
         }
 
         if (isOverloadError(error)) {
+          encounteredOverload = true;
           continue;
         }
 
         break;
       }
+    }
+
+    if (!encounteredOverload) {
+      break;
     }
   }
 
@@ -289,6 +344,7 @@ function formatAiError(error: unknown): Error {
 }
 
 interface GemmaStreamCallOptions extends GemmaCallOptions {
+  jsonModeFallbackContents?: ContentListUnion;
   onUpdate?: (update: AnalysisStreamUpdate) => void;
   signal?: AbortSignal;
 }
@@ -315,6 +371,36 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function buildEffectiveStreamPayload(
+  targetModel: string,
+  options: GemmaStreamCallOptions,
+  forceUnconstrainedJson = false
+): { contents: ContentListUnion; config: GenerateContentConfig | undefined } {
+  const cap = getModelCapability(targetModel);
+  const baseConfig = options.config ? { ...options.config } : undefined;
+
+  if (!baseConfig) {
+    return { contents: options.contents, config: undefined };
+  }
+
+  if (cap.avoidThinkingConfig) {
+    delete baseConfig.thinkingConfig;
+  } else if (cap.avoidIncludeThoughts && baseConfig.thinkingConfig) {
+    const { includeThoughts: _dropped, ...restThinking } = baseConfig.thinkingConfig;
+    baseConfig.thinkingConfig = restThinking;
+  }
+
+  if (forceUnconstrainedJson || cap.avoidStrictSchema) {
+    delete baseConfig.responseSchema;
+    return {
+      contents: options.jsonModeFallbackContents ?? options.contents,
+      config: baseConfig,
+    };
+  }
+
+  return { contents: options.contents, config: baseConfig };
+}
+
 async function consumeStreamResponse(
   ai: GoogleGenAI,
   targetModel: string,
@@ -325,45 +411,112 @@ async function consumeStreamResponse(
 ): Promise<{ thoughtText: string; answerBuffer: string }> {
   if (signal?.aborted) throw createAbortError();
 
-  const mergedConfig: GenerateContentConfig | undefined = signal
-    ? { ...(config ?? {}), abortSignal: signal }
-    : config;
+  // Child controller lets us immediately terminate the underlying SSE fetch on repetition loop or stall
+  const attemptController = new AbortController();
+  let abortedByLoop: RepetitionLoopError | null = null;
+  let abortedByStall = false;
 
-  const stream = await ai.models.generateContentStream({
-    model: targetModel,
-    contents,
-    config: mergedConfig,
-  });
+  const onParentAbort = () => {
+    attemptController.abort();
+  };
+  signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  let thoughtText = '';
-  let answerBuffer = '';
+  let stallTimer: number | null = null;
+  const resetStallTimer = () => {
+    if (stallTimer !== null) {
+      window.clearTimeout(stallTimer);
+    }
+    stallTimer = window.setTimeout(() => {
+      abortedByStall = true;
+      attemptController.abort();
+    }, STREAM_CHUNK_TIMEOUT_MS);
+  };
 
-  for await (const chunk of stream) {
-    if (signal?.aborted) {
+  try {
+    const mergedConfig: GenerateContentConfig = {
+      ...(config ?? {}),
+      abortSignal: attemptController.signal,
+    };
+
+    resetStallTimer();
+    const stream = await ai.models.generateContentStream({
+      model: targetModel,
+      contents,
+      config: mergedConfig,
+    });
+
+    let thoughtText = '';
+    let answerBuffer = '';
+
+    for await (const chunk of stream) {
+      resetStallTimer();
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+
+      const { thoughtDelta, answerDelta } = extractPartsFromStreamChunk(chunk);
+      if (thoughtDelta) {
+        thoughtText += thoughtDelta;
+        if (thoughtText.length > MAX_STREAM_THOUGHT_CHARS) {
+          abortedByLoop = new RepetitionLoopError('<thought-overflow>');
+          attemptController.abort();
+          throw abortedByLoop;
+        }
+        const thoughtLoop = detectRepetitionLoop(thoughtText);
+        if (thoughtLoop.detected) {
+          abortedByLoop = new RepetitionLoopError(thoughtLoop.pattern);
+          attemptController.abort();
+          throw abortedByLoop;
+        }
+      }
+
+      if (answerDelta) {
+        answerBuffer += answerDelta;
+        if (answerBuffer.length > MAX_STREAM_ANSWER_CHARS) {
+          abortedByLoop = new RepetitionLoopError('<answer-overflow>');
+          attemptController.abort();
+          throw abortedByLoop;
+        }
+        const answerLoop = detectRepetitionLoop(answerBuffer);
+        if (answerLoop.detected) {
+          abortedByLoop = new RepetitionLoopError(answerLoop.pattern);
+          attemptController.abort();
+          throw abortedByLoop;
+        }
+      }
+
+      const phase: ThinkingPhase =
+        answerBuffer.trim().length > 0
+          ? 'structuring'
+          : thoughtText.trim().length > 0
+            ? 'thinking'
+            : 'connecting';
+
+      onUpdate?.({
+        phase,
+        thoughtText,
+        answerBuffer,
+      });
+    }
+
+    return { thoughtText, answerBuffer };
+  } catch (error) {
+    if (abortedByLoop) {
+      throw abortedByLoop;
+    }
+    if (abortedByStall) {
+      throw new RepetitionLoopError('<stream-timeout>');
+    }
+    if (signal?.aborted || isAbortError(error)) {
       throw createAbortError();
     }
-    const { thoughtDelta, answerDelta } = extractPartsFromStreamChunk(chunk);
-    if (thoughtDelta) {
-      thoughtText += thoughtDelta;
+    throw error;
+  } finally {
+    if (stallTimer !== null) {
+      window.clearTimeout(stallTimer);
     }
-    if (answerDelta) {
-      answerBuffer += answerDelta;
-    }
-
-    const phase: ThinkingPhase = answerBuffer.trim().length > 0
-      ? 'structuring'
-      : thoughtText.trim().length > 0
-        ? 'thinking'
-        : 'connecting';
-
-    onUpdate?.({
-      phase,
-      thoughtText,
-      answerBuffer,
-    });
+    signal?.removeEventListener('abort', onParentAbort);
   }
-
-  return { thoughtText, answerBuffer };
 }
 
 async function generateStreamWithGemma(
@@ -378,7 +531,8 @@ async function generateStreamWithGemma(
 
   let discoveredExtra = false;
   let lastError: unknown;
-  const retryDelaysMs = [0, 1200, 2400];
+  // At most 2 rounds for transient 503 overloads (never retry 400 config errors across rounds)
+  const retryDelaysMs = [0, 1200];
 
   for (let round = 0; round < retryDelaysMs.length; round += 1) {
     if (retryDelaysMs[round] > 0) {
@@ -386,21 +540,25 @@ async function generateStreamWithGemma(
         phase: 'connecting',
         thoughtText: '',
         answerBuffer: '',
-        retryingNote: 'Máy chủ đang bận, tự động thử kết nối lại luồng suy luận...',
+        retryingNote: 'Máy chủ đang bận, tự động thử kết nối lại...',
       });
       await sleepWithAbort(retryDelaysMs[round], options.signal);
     }
 
+    let encounteredOverload = false;
+
     for (let i = 0; i < modelQueue.length; i += 1) {
       if (options.signal?.aborted) throw createAbortError();
       const targetModel = modelQueue[i];
+      const cap = getModelCapability(targetModel);
 
       try {
+        const effective = buildEffectiveStreamPayload(targetModel, options, false);
         const result = await consumeStreamResponse(
           ai,
           targetModel,
-          options.contents,
-          options.config,
+          effective.contents,
+          effective.config,
           options.onUpdate,
           options.signal
         );
@@ -412,63 +570,122 @@ async function generateStreamWithGemma(
         }
         lastError = error;
 
-        // Progressive config fallback: first drop thinkingConfig, then fall back to plain prompt if needed
+        // Gemma 4 MoE repetition collapse / stall guard: immediately switch to unconstrained JSON mode
+        if (error instanceof RepetitionLoopError) {
+          cap.avoidStrictSchema = true;
+          const recoveryModel =
+            modelQueue.find((m) => m !== targetModel) ?? targetModel;
+
+          options.onUpdate?.({
+            phase: 'connecting',
+            thoughtText: '',
+            answerBuffer: '',
+            retryingNote:
+              'Phát hiện lỗi lặp chuỗi từ mô hình, đang tự động chuyển sang chế độ ổn định...',
+          });
+
+          try {
+            const recoveryPayload = buildEffectiveStreamPayload(
+              recoveryModel,
+              options,
+              true
+            );
+            const recovered = await consumeStreamResponse(
+              ai,
+              recoveryModel,
+              recoveryPayload.contents,
+              recoveryPayload.config,
+              options.onUpdate,
+              options.signal
+            );
+            resolvedGemmaModel = recoveryModel;
+            return recovered;
+          } catch (recoveryErr) {
+            if (isAbortError(recoveryErr) || options.signal?.aborted) {
+              throw createAbortError();
+            }
+            lastError = recoveryErr;
+            if (isNonRetryableError(recoveryErr)) {
+              throw formatAiError(recoveryErr);
+            }
+            if (isOverloadError(recoveryErr)) {
+              encounteredOverload = true;
+            }
+            continue;
+          }
+        }
+
+        // Targeted config fallback that caches model capabilities to eliminate repeat 400s
         if (isUnsupportedConfigError(error)) {
-          if (options.config?.thinkingConfig) {
-            try {
-              const { thinkingConfig: _unused, ...configWithoutThinking } = options.config;
-              const result = await consumeStreamResponse(
-                ai,
-                targetModel,
-                options.contents,
-                configWithoutThinking,
-                options.onUpdate,
-                options.signal
-              );
-              resolvedGemmaModel = targetModel;
-              return result;
-            } catch (noThinkingErr) {
-              if (isAbortError(noThinkingErr) || options.signal?.aborted) {
-                throw createAbortError();
-              }
-              lastError = noThinkingErr;
-              if (!isUnsupportedConfigError(noThinkingErr)) {
-                if (isNonRetryableError(noThinkingErr)) {
-                  throw formatAiError(noThinkingErr);
+          const msgLower = getErrorMessage(error).toLowerCase();
+          if (msgLower.includes('include_thoughts') || msgLower.includes('include thoughts')) {
+            cap.avoidIncludeThoughts = true;
+          } else if (msgLower.includes('thinking')) {
+            cap.avoidThinkingConfig = true;
+          } else if (msgLower.includes('response_schema') || msgLower.includes('json mode')) {
+            cap.avoidStrictSchema = true;
+          }
+
+          try {
+            const adapted = buildEffectiveStreamPayload(targetModel, options, false);
+            const result = await consumeStreamResponse(
+              ai,
+              targetModel,
+              adapted.contents,
+              adapted.config,
+              options.onUpdate,
+              options.signal
+            );
+            resolvedGemmaModel = targetModel;
+            return result;
+          } catch (adaptedErr) {
+            if (isAbortError(adaptedErr) || options.signal?.aborted) {
+              throw createAbortError();
+            }
+            lastError = adaptedErr;
+            if (isUnsupportedConfigError(adaptedErr) && options.plainFallbackContents) {
+              try {
+                const plainResult = await consumeStreamResponse(
+                  ai,
+                  targetModel,
+                  options.plainFallbackContents,
+                  options.config?.maxOutputTokens
+                    ? { maxOutputTokens: options.config.maxOutputTokens }
+                    : undefined,
+                  options.onUpdate,
+                  options.signal
+                );
+                resolvedGemmaModel = targetModel;
+                return plainResult;
+              } catch (plainErr) {
+                if (isAbortError(plainErr) || options.signal?.aborted) {
+                  throw createAbortError();
                 }
-                if (isOverloadError(noThinkingErr) || isNotFoundError(noThinkingErr)) {
+                lastError = plainErr;
+                if (isNonRetryableError(plainErr)) {
+                  throw formatAiError(plainErr);
+                }
+                if (isOverloadError(plainErr)) {
+                  encounteredOverload = true;
+                  continue;
+                }
+                if (isNotFoundError(plainErr)) {
                   continue;
                 }
                 break;
               }
             }
-          }
-
-          if (options.plainFallbackContents) {
-            try {
-              const result = await consumeStreamResponse(
-                ai,
-                targetModel,
-                options.plainFallbackContents,
-                undefined,
-                options.onUpdate,
-                options.signal
-              );
-              resolvedGemmaModel = targetModel;
-              return result;
-            } catch (plainErr) {
-              if (isAbortError(plainErr) || options.signal?.aborted) {
-                throw createAbortError();
-              }
-              lastError = plainErr;
-              if (isNonRetryableError(plainErr)) {
-                throw formatAiError(plainErr);
-              }
-              if (isOverloadError(plainErr) || isNotFoundError(plainErr)) {
-                continue;
-              }
-              break;
+            if (isNonRetryableError(adaptedErr)) {
+              throw formatAiError(adaptedErr);
             }
+            if (isOverloadError(adaptedErr)) {
+              encounteredOverload = true;
+              continue;
+            }
+            if (isNotFoundError(adaptedErr)) {
+              continue;
+            }
+            break;
           }
         }
 
@@ -490,6 +707,7 @@ async function generateStreamWithGemma(
         }
 
         if (isOverloadError(error)) {
+          encounteredOverload = true;
           options.onUpdate?.({
             phase: 'connecting',
             thoughtText: '',
@@ -502,6 +720,10 @@ async function generateStreamWithGemma(
         break;
       }
     }
+
+    if (!encounteredOverload) {
+      break;
+    }
   }
 
   throw formatAiError(lastError);
@@ -509,8 +731,8 @@ async function generateStreamWithGemma(
 
 /**
  * Unified Japanese study-reference analysis using official @google/genai
- * generateContentStream + dynamic filter-driven responseSchema + fast thinkingConfig.
- * Only requests sections explicitly selected by the user to minimize latency.
+ * generateContentStream + dynamic filter-driven responseSchema + Gemma 4-valid thinkingConfig.
+ * Uses ThinkingLevel.MINIMAL for fast lookups (0–2 filters) and ThinkingLevel.HIGH for deep analysis (3+ filters).
  */
 export async function analyzeJapaneseQuery(
   query: string,
@@ -530,32 +752,44 @@ export async function analyzeJapaneseQuery(
 
   const systemInstruction = buildStudySystemInstruction(domain, activeFilters);
   const dynamicSchema = buildStudyEntrySchema(activeFilters);
+  const compactJsonTemplate = buildCompactJsonTemplate(activeFilters);
 
-  // Use LOW thinking for fast lookups (0–3 optional sections) and MEDIUM only when 4+ sections are requested
-  const thinkingLevel =
-    enabledKeys.length >= 4 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
+  // Gemma 4 supports ONLY ThinkingLevel.MINIMAL and ThinkingLevel.HIGH
+  const thinkingLevel = selectGemmaThinkingLevel(enabledKeys.length);
+  const maxOutputTokens = selectGemmaMaxOutputTokens(enabledKeys.length, thinkingLevel);
+  const thinkingConfig =
+    thinkingLevel === ThinkingLevel.HIGH
+      ? { includeThoughts: true, thinkingLevel }
+      : { thinkingLevel };
 
   const userContent = createUserContent([
     createPartFromText(`Phân tích ngắn gọn và chính xác theo bộ lọc đã chọn: "${query}"`),
   ]);
 
-  const plainFallbackContents = createUserContent([
+  const jsonModeFallbackContents = createUserContent([
     createPartFromText(
-      `${systemInstruction}\n\nNội dung cần phân tích: "${query}"\nCHỈ trả về duy nhất một đối tượng JSON hợp lệ khớp đúng các trường đã nêu.`
+      `Phân tích ngắn gọn và chính xác: "${query}"\n\nCHỈ trả về duy nhất 1 đối tượng JSON hợp lệ theo đúng cấu trúc khóa sau (không thêm markdown, không lặp chuỗi):\n${compactJsonTemplate}`
     ),
   ]);
 
-  const { thoughtText, answerBuffer } = await generateStreamWithGemma(ai, model, {
+  const plainFallbackContents = createUserContent([
+    createPartFromText(
+      `${systemInstruction}\n\nNội dung cần phân tích: "${query}"\nCHỈ trả về duy nhất 1 đối tượng JSON hợp lệ theo đúng cấu trúc sau:\n${compactJsonTemplate}`
+    ),
+  ]);
+
+  const primaryConfig: GenerateContentConfig = {
+    systemInstruction,
+    responseMimeType: 'application/json',
+    responseSchema: dynamicSchema,
+    maxOutputTokens,
+    thinkingConfig,
+  };
+
+  let { thoughtText, answerBuffer } = await generateStreamWithGemma(ai, model, {
     contents: userContent,
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: dynamicSchema,
-      thinkingConfig: {
-        includeThoughts: true,
-        thinkingLevel,
-      },
-    },
+    config: primaryConfig,
+    jsonModeFallbackContents,
     plainFallbackContents,
     onUpdate: options?.onUpdate,
     signal: options?.signal,
@@ -567,12 +801,48 @@ export async function analyzeJapaneseQuery(
     answerBuffer,
   });
 
-  const rawText = answerBuffer.trim();
-  if (!rawText) {
-    throw new Error('Không nhận được dữ liệu phản hồi từ Gemma.');
+  let parsed: Partial<DictionaryEntry>;
+  try {
+    const rawText = answerBuffer.trim();
+    if (!rawText) {
+      throw new Error('Không nhận được dữ liệu phản hồi từ Gemma.');
+    }
+    parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(rawText);
+  } catch {
+    // One clean recovery pass without strict responseSchema if output was truncated or malformed JSON
+    const fallbackModel =
+      GEMMA_FAILOVER_POOL.find((m) => m !== resolvedGemmaModel) ?? resolvedGemmaModel;
+    options?.onUpdate?.({
+      phase: 'connecting',
+      thoughtText: '',
+      answerBuffer: '',
+      retryingNote: 'Kết quả JSON chưa hoàn chỉnh, đang tự động yêu cầu lại ở chế độ ổn định...',
+    });
+
+    const recovered = await consumeStreamResponse(
+      ai,
+      fallbackModel,
+      jsonModeFallbackContents,
+      {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        maxOutputTokens: Math.min(4096, maxOutputTokens + 1024),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+      options?.onUpdate,
+      options?.signal
+    );
+    thoughtText = recovered.thoughtText || thoughtText;
+    answerBuffer = recovered.answerBuffer;
+
+    const recoveredText = answerBuffer.trim();
+    if (!recoveredText) {
+      throw new Error('Không nhận được dữ liệu phản hồi hợp lệ từ Gemma.');
+    }
+    parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(recoveredText);
+    resolvedGemmaModel = fallbackModel;
   }
 
-  const parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(rawText);
   const entry = normalizeStudyEntry(parsed, query);
   const trimmedThought = thoughtText.trim();
   const elapsedMs = Date.now() - startedAt;
@@ -618,6 +888,8 @@ export async function recognizeDrawnKanji(imageDataUrl: string): Promise<string[
     config: {
       responseMimeType: 'application/json',
       responseSchema: HANDWRITING_SCHEMA,
+      maxOutputTokens: 512,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
     plainFallbackContents,
   });
@@ -661,6 +933,8 @@ export async function recognizeImageText(
     config: {
       responseMimeType: 'application/json',
       responseSchema: OCR_SCHEMA,
+      maxOutputTokens: 1024,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
     plainFallbackContents,
   });
