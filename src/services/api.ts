@@ -297,7 +297,7 @@ let kanjiMapPromise: Promise<Map<string, KanjiDetail>> | null = null;
 
 function loadKanjiMap(): Promise<Map<string, KanjiDetail>> {
   if (!kanjiMapPromise) {
-    kanjiMapPromise = fetch('/data/kanjiData.json')
+    kanjiMapPromise = fetch(`${import.meta.env.BASE_URL}data/kanjiData.json`)
       .then(async (res) => {
         if (!res.ok) throw new Error('Không thể tải dữ liệu Kanji cục bộ.');
         const list = (await res.json()) as KanjiDetail[];
