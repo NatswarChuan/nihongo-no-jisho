@@ -11,6 +11,7 @@ export class MissingApiKeyError extends Error {
   }
 }
 
+const GEMMA_FAILOVER_POOL = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it'] as const;
 let resolvedGemmaModel: string = FIXED_GEMMA_MODEL;
 
 async function createClient(): Promise<{ ai: GoogleGenAI; model: string }> {
@@ -27,7 +28,31 @@ function isNotFoundError(error: unknown): boolean {
   return msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('is not found');
 }
 
-async function resolveAvailableGemmaModel(ai: GoogleGenAI): Promise<string | null> {
+function isNonRetryableError(error: unknown): boolean {
+  if (error instanceof MissingApiKeyError) return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('API key not valid') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('402') ||
+    msg.includes('403')
+  );
+}
+
+function isOverloadError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const lower = msg.toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    msg.includes('500')
+  );
+}
+
+async function resolveAvailableGemmaModels(ai: GoogleGenAI): Promise<string[]> {
   try {
     const pager = await ai.models.list();
     const candidates: string[] = [];
@@ -40,19 +65,19 @@ async function resolveAvailableGemmaModel(ai: GoogleGenAI): Promise<string | nul
         candidates.push(name);
       }
     }
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) return [];
 
     const preferredOrder = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it', 'gemma-3-27b-it', 'gemma-3-12b-it'];
+    const ordered: string[] = [];
     for (const preferred of preferredOrder) {
-      if (candidates.includes(preferred)) {
-        return preferred;
-      }
+      if (candidates.includes(preferred)) ordered.push(preferred);
     }
-    // Prefer instruction-tuned (-it) Gemma model if available
-    const itModel = candidates.find((c) => c.endsWith('-it'));
-    return itModel ?? candidates[0];
+    for (const candidate of candidates) {
+      if (!ordered.includes(candidate)) ordered.push(candidate);
+    }
+    return ordered;
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -61,35 +86,70 @@ async function generateWithGemma(
   initialModel: string,
   contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents']
 ) {
-  return withRetry(async () => {
-    try {
-      return await ai.models.generateContent({
-        model: initialModel,
-        contents,
-      });
-    } catch (error) {
-      if (isNotFoundError(error)) {
-        const discovered = await resolveAvailableGemmaModel(ai);
-        if (discovered && discovered !== initialModel) {
-          resolvedGemmaModel = discovered;
-          return await ai.models.generateContent({
-            model: discovered,
-            contents,
-          });
-        }
-      }
-      throw error;
+  const modelQueue: string[] = [
+    initialModel,
+    ...GEMMA_FAILOVER_POOL.filter((m) => m !== initialModel),
+  ];
+
+  let discoveredExtra = false;
+  let lastError: unknown;
+  const retryDelaysMs = [0, 1200, 2400];
+
+  for (let round = 0; round < retryDelaysMs.length; round += 1) {
+    if (retryDelaysMs[round] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[round]));
     }
-  });
+
+    for (let i = 0; i < modelQueue.length; i += 1) {
+      const targetModel = modelQueue[i];
+      try {
+        const result = await ai.models.generateContent({
+          model: targetModel,
+          contents,
+        });
+        resolvedGemmaModel = targetModel;
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (isNonRetryableError(error)) {
+          throw formatAiError(error);
+        }
+
+        if (isNotFoundError(error)) {
+          if (!discoveredExtra) {
+            discoveredExtra = true;
+            const discovered = await resolveAvailableGemmaModels(ai);
+            for (const d of discovered) {
+              if (!modelQueue.includes(d)) {
+                modelQueue.push(d);
+              }
+            }
+          }
+          continue;
+        }
+
+        if (isOverloadError(error)) {
+          // Immediately fail over to the next Gemma model in the pool
+          continue;
+        }
+
+        // Other unexpected error: break inner loop to allow next backoff round or fail
+        break;
+      }
+    }
+  }
+
+  throw formatAiError(lastError);
 }
 
 function formatAiError(error: unknown): Error {
   if (error instanceof MissingApiKeyError) return error;
   const raw = error instanceof Error ? error.message : String(error);
-  if (raw.includes('API_KEY_INVALID') || raw.includes('API key not valid')) {
+  const lower = raw.toLowerCase();
+  if (raw.includes('API_KEY_INVALID') || lower.includes('api key not valid')) {
     return new Error('API key không hợp lệ. Vui lòng kiểm tra lại API key trong mục Cài đặt API Key.');
   }
-  if (raw.includes('402') || raw.toLowerCase().includes('payment required')) {
+  if (raw.includes('402') || lower.includes('payment required')) {
     return new Error(
       'API key trả về lỗi 402 (Payment Required). Hãy dùng API key thuộc project Free Tier hoặc nạp thêm credit Prepay trong Google AI Studio.'
     );
@@ -100,33 +160,12 @@ function formatAiError(error: unknown): Error {
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return new Error('API key đã chạm giới hạn lượt gọi. Vui lòng đợi vài giây rồi thử lại.');
   }
-  return new Error(raw || 'Đã xảy ra lỗi khi gọi mô hình Gemma.');
-}
-
-async function withRetry<T>(operation: () => Promise<T>, maxRetries = 1): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    try {
-      return await operation();
-    } catch (error) {
-      lastError = error;
-      if (error instanceof MissingApiKeyError) throw error;
-      const msg = error instanceof Error ? error.message : String(error);
-      if (
-        msg.includes('API_KEY_INVALID') ||
-        msg.includes('PERMISSION_DENIED') ||
-        msg.includes('402') ||
-        msg.includes('403') ||
-        msg.includes('404')
-      ) {
-        throw formatAiError(error);
-      }
-      if (attempt < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, 450));
-      }
-    }
+  if (raw.includes('503') || raw.includes('UNAVAILABLE') || lower.includes('high demand')) {
+    return new Error(
+      'Máy chủ Gemma của Google đang quá tải tạm thời (503). Ứng dụng đã thử tự chuyển dự phòng nhưng vẫn quá tải — vui lòng bấm Thử lại sau vài giây.'
+    );
   }
-  throw formatAiError(lastError);
+  return new Error(raw || 'Đã xảy ra lỗi khi gọi mô hình Gemma.');
 }
 
 export async function lookupDictionary(
