@@ -133,7 +133,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
       }
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
-        onRequireApiKey('Nhập Gemini API key của bạn để sử dụng tính năng trích xuất chữ từ hình ảnh (OCR).');
+        onRequireApiKey('Nhập Google AI API key của bạn để trích xuất chữ từ hình ảnh (OCR) bằng Gemma.');
         return;
       }
       setError(err instanceof Error ? err.message : 'Lỗi khi nhận dạng văn bản từ ảnh.');

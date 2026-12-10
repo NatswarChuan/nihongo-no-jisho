@@ -176,3 +176,82 @@ export function splitKanjiDetailLines(detail: string): string[] {
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
 }
+
+/**
+ * Extracts and parses the first valid JSON object or array from plain-text or markdown-fenced
+ * model output (required for Gemma models which do not support responseMimeType: application/json).
+ */
+export function extractJsonFromModelText<T = unknown>(rawText: string): T {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error('Không nhận được dữ liệu JSON từ mô hình Gemma.');
+  }
+
+  // 1. Direct JSON parse
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    // Continue to fenced / substring extraction
+  }
+
+  // 2. Strip ```json ... ``` or ``` ... ``` markdown fences
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    try {
+      return JSON.parse(fenceMatch[1].trim()) as T;
+    } catch {
+      // Continue to balanced bracket extraction
+    }
+  }
+
+  // 3. Extract the first balanced JSON object or array outside string literals
+  const startObj = trimmed.indexOf('{');
+  const startArr = trimmed.indexOf('[');
+  let start = -1;
+  let openChar = '{';
+  let closeChar = '}';
+
+  if (startObj !== -1 && (startArr === -1 || startObj < startArr)) {
+    start = startObj;
+    openChar = '{';
+    closeChar = '}';
+  } else if (startArr !== -1) {
+    start = startArr;
+    openChar = '[';
+    closeChar = ']';
+  }
+
+  if (start !== -1) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let i = start; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\' && inString) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+
+      if (ch === openChar) depth += 1;
+      else if (ch === closeChar) {
+        depth -= 1;
+        if (depth === 0) {
+          const slice = trimmed.slice(start, i + 1);
+          return JSON.parse(slice) as T;
+        }
+      }
+    }
+  }
+
+  throw new Error('Phản hồi từ Gemma không đúng định dạng JSON hợp lệ.');
+}

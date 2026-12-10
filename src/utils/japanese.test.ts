@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   charToKanjiVgCode,
   extractDrawableChars,
+  extractJsonFromModelText,
   extractKanjiChars,
   isJapaneseText,
   mergeHistoryEntries,
@@ -124,4 +125,18 @@ test('pickNextCardIndex never repeats current index when total > 1', () => {
 
 test('splitKanjiDetailLines splits ## sections cleanly', () => {
   assert.deepEqual(splitKanjiDetailLines('Một.##Cùng.##'), ['Một.', 'Cùng.']);
+});
+
+test('extractJsonFromModelText parses direct, markdown-fenced, and wrapped JSON from Gemma', () => {
+  assert.deepEqual(extractJsonFromModelText<{ a: number }>('{"a": 1}'), { a: 1 });
+  assert.deepEqual(
+    extractJsonFromModelText<{ tu: string }>('Đây là kết quả:\n```json\n{"tu": "日本語"}\n```\nChúc bạn học tốt!'),
+    { tu: '日本語' }
+  );
+  assert.deepEqual(
+    extractJsonFromModelText<{ msg: string }>('Kết quả: {"msg": "chứa ngoặc } bên trong chuỗi"} xong.'),
+    { msg: 'chứa ngoặc } bên trong chuỗi' }
+  );
+  assert.throws(() => extractJsonFromModelText('không có json nào ở đây'));
+  assert.throws(() => extractJsonFromModelText('   '));
 });

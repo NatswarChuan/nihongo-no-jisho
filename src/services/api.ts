@@ -1,44 +1,38 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import type { DictionaryDomain, DictionaryEntry, KanjiDetail, TranslationResult } from '../types/dictionary';
-import { getStoredApiKey, getStoredModel } from './apiKeyStorage';
+import { extractJsonFromModelText, normalizeExamples } from '../utils/japanese';
+import { FIXED_GEMMA_MODEL, getStoredApiKey } from './apiKeyStorage';
 import { getCachedSvgFromDb, setCachedSvgInDb } from './indexedDb';
 
 export class MissingApiKeyError extends Error {
   constructor() {
-    super('Bạn chưa nhập Gemini API key. Vui lòng thêm API key cá nhân để sử dụng tính năng AI.');
+    super('Bạn chưa nhập API key. Vui lòng thêm Google AI API key cá nhân để sử dụng mô hình Gemma.');
     this.name = 'MissingApiKeyError';
   }
 }
 
 async function createClient(): Promise<{ ai: GoogleGenAI; model: string }> {
-  const [apiKey, model] = await Promise.all([getStoredApiKey(), getStoredModel()]);
+  const apiKey = await getStoredApiKey();
   if (!apiKey) {
     throw new MissingApiKeyError();
   }
   const ai = new GoogleGenAI({ apiKey });
-  return { ai, model };
+  return { ai, model: FIXED_GEMMA_MODEL };
 }
 
-function getThinkingConfig(model: string) {
-  if (model === 'gemini-4-hydrogen') {
-    return { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
-  }
-  return {};
-}
-
-function formatGeminiError(error: unknown): Error {
+function formatAiError(error: unknown): Error {
   if (error instanceof MissingApiKeyError) return error;
   const raw = error instanceof Error ? error.message : String(error);
-  if (raw.includes('API_KEY_INVALID') || raw.includes('API key not valid') || raw.includes('400')) {
+  if (raw.includes('API_KEY_INVALID') || raw.includes('API key not valid')) {
     return new Error('API key không hợp lệ. Vui lòng kiểm tra lại API key trong mục Cài đặt API Key.');
   }
   if (raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
-    return new Error('API key không có quyền truy cập model này. Hãy kiểm tra lại trong Google AI Studio.');
+    return new Error('API key không có quyền truy cập mô hình Gemma này. Hãy kiểm tra lại trong Google AI Studio.');
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
-    return new Error('API key đã chạm giới hạn lượt gọi. Vui lòng đợi vài giây hoặc chuyển sang Flash Lite.');
+    return new Error('API key đã chạm giới hạn lượt gọi. Vui lòng đợi vài giây rồi thử lại.');
   }
-  return new Error(raw || 'Đã xảy ra lỗi khi gọi Gemini API.');
+  return new Error(raw || 'Đã xảy ra lỗi khi gọi mô hình Gemma.');
 }
 
 async function withRetry<T>(operation: () => Promise<T>, maxRetries = 1): Promise<T> {
@@ -51,14 +45,14 @@ async function withRetry<T>(operation: () => Promise<T>, maxRetries = 1): Promis
       if (error instanceof MissingApiKeyError) throw error;
       const msg = error instanceof Error ? error.message : String(error);
       if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
-        throw formatGeminiError(error);
+        throw formatAiError(error);
       }
       if (attempt < maxRetries) {
         await new Promise((resolve) => setTimeout(resolve, 450));
       }
     }
   }
-  throw formatGeminiError(lastError);
+  throw formatAiError(lastError);
 }
 
 export async function lookupDictionary(
@@ -72,7 +66,7 @@ export async function lookupDictionary(
       ? 'Ưu tiên giải thích nghĩa của từ/cụm từ trong ngữ cảnh Công nghệ Thông tin (IT / phần mềm) nếu phù hợp, kèm nghĩa thông dụng nếu có.'
       : 'Giải thích các nghĩa thông dụng nhất trong đời sống, học tập và công việc.';
 
-  const prompt = `Hãy tra cứu và giải thích từ/cụm từ tiếng Nhật: "${term}".
+  const prompt = `Bạn là từ điển Nhật - Việt chính xác. Hãy tra cứu và giải thích từ/cụm từ tiếng Nhật: "${term}".
 
 Yêu cầu bắt buộc:
 - Giải thích rõ ràng, ngắn gọn bằng tiếng Nhật trình độ N5 dễ hiểu, KHÔNG lặp lại chính từ cần giải thích trong câu giải thích tiếng Nhật (có thể dùng từ đồng nghĩa).
@@ -81,76 +75,67 @@ Yêu cầu bắt buộc:
 - Liệt kê các từ vựng quan trọng xuất hiện trong câu giải thích tiếng Nhật vào danh_sach_tat_ca_tu_vung.
 - Đưa ra 1–2 câu ví dụ ngắn thực tế kèm phiên âm Hiragana và dịch tiếng Việt.
 - Cung cấp âm Hán Việt (viết HOA, ví dụ "NHẬT BẢN NGỮ") nếu từ có chữ Kanji, nếu không có Kanji thì ghi "Không có".
-- ${domainNote}`;
+- ${domainNote}
+
+CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không giải thích thêm bên ngoài JSON) đúng cấu trúc sau:
+{
+  "tu_tieng_nhat": "Từ hoặc cụm từ tiếng Nhật chuẩn",
+  "cach_doc": "Cách đọc bằng Hiragana/Katakana",
+  "am_han_viet": "Âm Hán Việt hoặc Không có",
+  "nghia_tieng_viet": "Nghĩa tiếng Việt ngắn gọn, chính xác",
+  "giai_thich": [
+    {
+      "giai_thich_tieng_nhat": "Giải thích bằng tiếng Nhật N5",
+      "phien_am_hiragana": "Phiên âm Hiragana cho câu giải thích",
+      "giai_thich_tieng_viet": "Dịch nghĩa câu giải thích sang tiếng Việt",
+      "danh_sach_tat_ca_tu_vung": [
+        {
+          "tu_vung": "Từ vựng trong giải thích",
+          "cach_doc": "Cách đọc Hiragana",
+          "y_nghia": "Nghĩa tiếng Việt"
+        }
+      ]
+    }
+  ],
+  "vi_du": [
+    {
+      "vi_du_tieng_nhat": "Câu ví dụ tiếng Nhật",
+      "phien_am_hiragana": "Phiên âm Hiragana cho câu ví dụ",
+      "vi_du_tieng_viet": "Dịch câu ví dụ sang tiếng Việt"
+    }
+  ]
+}`;
 
   const response = await withRetry(() =>
     ai.models.generateContent({
       model,
       contents: prompt,
-      config: {
-        ...getThinkingConfig(model),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            tu_tieng_nhat: { type: Type.STRING, description: 'Từ hoặc cụm từ tiếng Nhật chuẩn' },
-            cach_doc: { type: Type.STRING, description: 'Cách đọc bằng Hiragana/Katakana' },
-            am_han_viet: { type: Type.STRING, description: 'Âm Hán Việt nếu có Kanji' },
-            nghia_tieng_viet: { type: Type.STRING, description: 'Nghĩa tiếng Việt ngắn gọn, chính xác' },
-            giai_thich: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  giai_thich_tieng_nhat: { type: Type.STRING },
-                  phien_am_hiragana: { type: Type.STRING },
-                  giai_thich_tieng_viet: { type: Type.STRING },
-                  danh_sach_tat_ca_tu_vung: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        tu_vung: { type: Type.STRING },
-                        cach_doc: { type: Type.STRING },
-                        y_nghia: { type: Type.STRING },
-                      },
-                      required: ['tu_vung', 'cach_doc', 'y_nghia'],
-                    },
-                  },
-                },
-                required: [
-                  'giai_thich_tieng_nhat',
-                  'phien_am_hiragana',
-                  'giai_thich_tieng_viet',
-                  'danh_sach_tat_ca_tu_vung',
-                ],
-              },
-            },
-            vi_du: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  vi_du_tieng_nhat: { type: Type.STRING },
-                  phien_am_hiragana: { type: Type.STRING },
-                  vi_du_tieng_viet: { type: Type.STRING },
-                },
-                required: ['vi_du_tieng_nhat', 'vi_du_tieng_viet'],
-              },
-            },
-          },
-          required: ['tu_tieng_nhat', 'cach_doc', 'am_han_viet', 'nghia_tieng_viet', 'giai_thich'],
-        },
-      },
     })
   );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
-    throw new Error('Không nhận được dữ liệu phản hồi từ Gemini.');
+    throw new Error('Không nhận được dữ liệu phản hồi từ Gemma.');
   }
 
-  return JSON.parse(rawText) as DictionaryEntry;
+  const parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(rawText);
+  return {
+    tu_tieng_nhat: parsed.tu_tieng_nhat?.trim() || term,
+    cach_doc: parsed.cach_doc?.trim() || '',
+    am_han_viet: parsed.am_han_viet?.trim() || 'Không có',
+    nghia_tieng_viet: parsed.nghia_tieng_viet?.trim() || '',
+    giai_thich: Array.isArray(parsed.giai_thich)
+      ? parsed.giai_thich.map((item) => ({
+          giai_thich_tieng_nhat: item.giai_thich_tieng_nhat ?? '',
+          phien_am_hiragana: item.phien_am_hiragana ?? '',
+          giai_thich_tieng_viet: item.giai_thich_tieng_viet ?? '',
+          danh_sach_tat_ca_tu_vung: Array.isArray(item.danh_sach_tat_ca_tu_vung)
+            ? item.danh_sach_tat_ca_tu_vung
+            : [],
+        }))
+      : [],
+    vi_du: normalizeExamples(parsed.vi_du),
+  };
 }
 
 export async function translatePhrase(
@@ -164,37 +149,39 @@ export async function translatePhrase(
       ? 'Dịch chính xác và tự nhiên đoạn tiếng Nhật sau sang tiếng Việt. Cung cấp cách đọc Hiragana và Romaji cho câu tiếng Nhật gốc, kèm ghi chú sắc thái ngữ pháp ngắn gọn (nếu cần).'
       : 'Dịch chính xác và tự nhiên đoạn tiếng Việt sau sang tiếng Nhật lịch sự thông dụng. Cung cấp cách đọc Hiragana và Romaji cho câu tiếng Nhật đã dịch, kèm ghi chú ngắn gọn về cách dùng (nếu cần).';
 
+  const prompt = `${instruction}
+
+Văn bản gốc:
+${text}
+
+CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không thêm chữ giải thích bên ngoài) đúng cấu trúc sau:
+{
+  "ketQuaDich": "Bản dịch tự nhiên",
+  "cachDoc": "Cách đọc Hiragana của phần tiếng Nhật",
+  "romaji": "Phiên âm Romaji của phần tiếng Nhật",
+  "ghiChu": "Ghi chú ngữ cảnh hoặc ngữ pháp ngắn gọn (có thể để chuỗi rỗng)"
+}`;
+
   const response = await withRetry(() =>
     ai.models.generateContent({
       model,
-      contents: `${instruction}\n\nVăn bản gốc:\n${text}`,
-      config: {
-        ...getThinkingConfig(model),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            ketQuaDich: { type: Type.STRING, description: 'Bản dịch tự nhiên' },
-            cachDoc: { type: Type.STRING, description: 'Cách đọc Hiragana của phần tiếng Nhật' },
-            romaji: { type: Type.STRING, description: 'Phiên âm Romaji của phần tiếng Nhật' },
-            ghiChu: { type: Type.STRING, description: 'Ghi chú ngữ cảnh hoặc ngữ pháp ngắn gọn' },
-          },
-          required: ['ketQuaDich', 'cachDoc'],
-        },
-      },
+      contents: prompt,
     })
   );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
-    throw new Error('Không nhận được kết quả dịch từ Gemini.');
+    throw new Error('Không nhận được kết quả dịch từ Gemma.');
   }
 
-  const parsed = JSON.parse(rawText) as Omit<TranslationResult, 'tuGoc' | 'direction'>;
+  const parsed = extractJsonFromModelText<Partial<Omit<TranslationResult, 'tuGoc' | 'direction'>>>(rawText);
   return {
     tuGoc: text,
     direction,
-    ...parsed,
+    ketQuaDich: parsed.ketQuaDich?.trim() || '',
+    cachDoc: parsed.cachDoc?.trim() || '',
+    romaji: parsed.romaji?.trim() || '',
+    ghiChu: parsed.ghiChu?.trim() || '',
   };
 }
 
@@ -214,31 +201,19 @@ export async function recognizeDrawnKanji(imageDataUrl: string): Promise<string[
             },
           },
           {
-            text: 'Nhận dạng chữ tiếng Nhật (Kanji, Hiragana hoặc Katakana) được viết tay trong hình. Trả về tối đa 8 ký tự ứng viên khả dĩ nhất, sắp xếp theo độ chính xác giảm dần. Mỗi phần tử trong mảng chỉ chứa duy nhất 1 ký tự tiếng Nhật.',
+            text: `Nhận dạng chữ tiếng Nhật (Kanji, Hiragana hoặc Katakana) được viết tay trong hình.
+Trả về tối đa 8 ký tự ứng viên khả dĩ nhất, sắp xếp theo độ chính xác giảm dần. Mỗi phần tử chỉ chứa duy nhất 1 ký tự tiếng Nhật.
+CHỈ trả về duy nhất một đối tượng JSON hợp lệ đúng cấu trúc sau:
+{"candidates": ["字", "学"]}`,
           },
         ],
-      },
-      config: {
-        ...getThinkingConfig(model),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            candidates: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Danh sách tối đa 8 ký tự tiếng Nhật phù hợp nhất',
-            },
-          },
-          required: ['candidates'],
-        },
       },
     })
   );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) return [];
-  const parsed = JSON.parse(rawText) as { candidates?: string[] };
+  const parsed = extractJsonFromModelText<{ candidates?: string[] }>(rawText);
   return (parsed.candidates ?? []).map((c) => c.trim()).filter((c) => c.length > 0).slice(0, 8);
 }
 
@@ -260,35 +235,21 @@ export async function recognizeImageText(
             },
           },
           {
-            text: 'Trích xuất chính xác toàn bộ văn bản tiếng Nhật (Kanji, Hiragana, Katakana) có trong vùng hình ảnh này. Bỏ qua chú thích furigana nhỏ nếu gây lặp chữ. Trả về văn bản gộp không dư khoảng trắng ở trường text và các dòng ở trường lines.',
+            text: `Trích xuất chính xác toàn bộ văn bản tiếng Nhật (Kanji, Hiragana, Katakana) có trong vùng hình ảnh này. Bỏ qua chú thích furigana nhỏ nếu gây lặp chữ.
+CHỈ trả về duy nhất một đối tượng JSON hợp lệ đúng cấu trúc sau:
+{"text": "Văn bản gộp không dư khoảng trắng", "lines": ["Dòng 1", "Dòng 2"]}`,
           },
         ],
-      },
-      config: {
-        ...getThinkingConfig(model),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            text: { type: Type.STRING, description: 'Văn bản tiếng Nhật đã trích xuất' },
-            lines: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Các dòng văn bản tiếng Nhật',
-            },
-          },
-          required: ['text', 'lines'],
-        },
       },
     })
   );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) return { text: '', lines: [] };
-  const parsed = JSON.parse(rawText) as { text?: string; lines?: string[] };
+  const parsed = extractJsonFromModelText<{ text?: string; lines?: string[] }>(rawText);
   return {
     text: (parsed.text ?? '').replace(/\s+/g, '').trim(),
-    lines: parsed.lines ?? [],
+    lines: Array.isArray(parsed.lines) ? parsed.lines : [],
   };
 }
 

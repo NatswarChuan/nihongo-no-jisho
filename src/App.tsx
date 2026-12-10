@@ -197,7 +197,7 @@ export function App() {
           if (err instanceof MissingApiKeyError) {
             setApiKeyModal({
               open: true,
-              reason: `Nhập Gemini API key cá nhân để tra cứu từ mới "${term}" bằng AI.`,
+              reason: `Nhập Google AI API key cá nhân để tra cứu từ mới "${term}" bằng Gemma.`,
             });
             return;
           }
@@ -218,7 +218,7 @@ export function App() {
           if (err instanceof MissingApiKeyError) {
             setApiKeyModal({
               open: true,
-              reason: 'Nhập Gemini API key cá nhân để dịch văn bản trực tiếp trên trình duyệt.',
+              reason: 'Nhập Google AI API key cá nhân để dịch văn bản bằng Gemma trực tiếp trên trình duyệt.',
             });
             return;
           }
@@ -672,7 +672,7 @@ export function App() {
         <ApiKeyModal
           reasonMessage={apiKeyModal.reason}
           onSaved={(hasKey) =>
-            showNotice(hasKey ? 'Đã lưu Gemini API key vào trình duyệt.' : 'Đã xóa API key khỏi trình duyệt.')
+            showNotice(hasKey ? 'Đã lưu API key vào IndexedDB.' : 'Đã xóa API key khỏi trình duyệt.')
           }
           onClose={() => setApiKeyModal({ open: false, reason: null })}
         />

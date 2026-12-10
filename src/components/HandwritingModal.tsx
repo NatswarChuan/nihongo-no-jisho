@@ -152,7 +152,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
       }
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
-        onRequireApiKey('Nhập Gemini API key của bạn để sử dụng tính năng nhận dạng chữ viết tay.');
+        onRequireApiKey('Nhập Google AI API key của bạn để sử dụng nhận dạng chữ viết tay bằng Gemma.');
         return;
       }
       setError(err instanceof Error ? err.message : 'Lỗi khi nhận dạng chữ viết tay.');

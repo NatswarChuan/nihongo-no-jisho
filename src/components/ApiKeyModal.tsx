@@ -1,14 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, Eye, EyeOff, KeyRound, Trash2, X } from 'lucide-react';
-import {
-  DEFAULT_GEMINI_MODEL,
-  SUPPORTED_MODELS,
-  getStoredApiKey,
-  getStoredModel,
-  setStoredApiKey,
-  setStoredModel,
-  type SupportedGeminiModel,
-} from '../services/apiKeyStorage';
+import { FIXED_GEMMA_MODEL, getStoredApiKey, setStoredApiKey } from '../services/apiKeyStorage';
 
 interface ApiKeyModalProps {
   reasonMessage?: string | null;
@@ -19,18 +11,16 @@ interface ApiKeyModalProps {
 export function ApiKeyModal({ reasonMessage, onSaved, onClose }: ApiKeyModalProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasExistingKey, setHasExistingKey] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<SupportedGeminiModel>(DEFAULT_GEMINI_MODEL);
   const [showKey, setShowKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getStoredApiKey(), getStoredModel()]).then(([key, model]) => {
+    getStoredApiKey().then((key) => {
       if (cancelled) return;
       setApiKeyInput(key);
       setHasExistingKey(key.length > 0);
-      setSelectedModel(model);
     });
     return () => {
       cancelled = true;
@@ -49,12 +39,12 @@ export function ApiKeyModal({ reasonMessage, onSaved, onClose }: ApiKeyModalProp
     e.preventDefault();
     const cleaned = apiKeyInput.trim();
     if (!cleaned) {
-      setError('Vui lòng nhập Gemini API key hợp lệ trước khi lưu.');
+      setError('Vui lòng nhập Google AI API key hợp lệ trước khi lưu.');
       return;
     }
     setIsSaving(true);
     try {
-      await Promise.all([setStoredApiKey(cleaned), setStoredModel(selectedModel)]);
+      await setStoredApiKey(cleaned);
       onSaved(true);
       onClose();
     } catch {
@@ -92,7 +82,7 @@ export function ApiKeyModal({ reasonMessage, onSaved, onClose }: ApiKeyModalProp
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-indigo-700 dark:text-indigo-400" aria-hidden="true" />
             <h2 id="apikey-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Cài đặt Gemini API Key
+              Cài đặt API Key
             </h2>
           </div>
           <button
@@ -159,29 +149,8 @@ export function ApiKeyModal({ reasonMessage, onSaved, onClose }: ApiKeyModalProp
             )}
           </div>
 
-          <div className="space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-            <label htmlFor="gemini-model-select" className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-              Mô hình AI
-            </label>
-            <select
-              id="gemini-model-select"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value as SupportedGeminiModel)}
-              className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            >
-              {SUPPORTED_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              {SUPPORTED_MODELS.find((m) => m.id === selectedModel)?.note}
-            </p>
-          </div>
-
           <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-            Ứng dụng chạy hoàn toàn trên trình duyệt (không qua máy chủ trung gian). API key, lịch sử từ vựng và cache nét chữ Kanji được lưu trong cơ sở dữ liệu <span className="font-mono">IndexedDB</span> của thiết bị này — chỉ dùng API key cá nhân trên thiết bị đáng tin cậy.
+            Ứng dụng chạy trực tiếp trên trình duyệt với mô hình cố định <span className="font-mono">{FIXED_GEMMA_MODEL}</span>. API key, lịch sử từ vựng và cache nét chữ Kanji được lưu cục bộ trong <span className="font-mono">IndexedDB</span> — chỉ dùng API key cá nhân trên thiết bị đáng tin cậy.
           </p>
 
           <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
@@ -212,7 +181,7 @@ export function ApiKeyModal({ reasonMessage, onSaved, onClose }: ApiKeyModalProp
                 disabled={isSaving}
                 className="inline-flex h-9 items-center rounded-lg bg-indigo-700 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0"
               >
-                {isSaving ? 'Đang lưu...' : 'Lưu cài đặt'}
+                {isSaving ? 'Đang lưu...' : 'Lưu API key'}
               </button>
             </div>
           </div>
