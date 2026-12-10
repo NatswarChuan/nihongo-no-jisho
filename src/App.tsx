@@ -23,7 +23,7 @@ import { speakJapanese } from './utils/speech';
 import { TopBar } from './components/TopBar';
 import { HistorySidebar } from './components/HistorySidebar';
 import { DictionaryResultView } from './components/DictionaryResultView';
-import { KanjiStrokeAnimator } from './components/KanjiStrokeAnimator';
+import { WritingPracticePanel } from './components/WritingPracticePanel';
 import { RelatedVocabTable } from './components/RelatedVocabTable';
 import { KanjiDetailModal } from './components/KanjiDetailModal';
 import { HandwritingModal } from './components/HandwritingModal';
@@ -46,9 +46,7 @@ export function App() {
   const [activeKey, setActiveKey] = useState<string | null>(
     SEED_HISTORY[SEED_HISTORY.length - 1].tu
   );
-  const [strokeText, setStrokeText] = useState<string>(
-    SEED_HISTORY[SEED_HISTORY.length - 1].data.tu_tieng_nhat
-  );
+  const [customStrokeText, setCustomStrokeText] = useState<string | null>(null);
   const [lastQuery, setLastQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,7 +100,7 @@ export function App() {
             const latest = existingHistory[existingHistory.length - 1];
             setActiveEntry(latest.data);
             setActiveKey(latest.tu);
-            setStrokeText(latest.data.tu_tieng_nhat);
+            setCustomStrokeText(null);
           } else if (!seededFlag) {
             await putManyHistoryItemsToDb(SEED_HISTORY);
             await setDbSetting('seeded', true);
@@ -111,7 +109,7 @@ export function App() {
             setHistory([]);
             setActiveEntry(null);
             setActiveKey(null);
-            setStrokeText('');
+            setCustomStrokeText(null);
           }
         }
       } catch {
@@ -171,7 +169,7 @@ export function App() {
         if (cached) {
           setActiveEntry(cached.data);
           setActiveKey(cached.tu);
-          setStrokeText(cached.data.tu_tieng_nhat);
+          setCustomStrokeText(null);
           return;
         }
       }
@@ -182,7 +180,7 @@ export function App() {
         const historyKey = entry.tu_tieng_nhat || term;
         setActiveEntry(entry);
         setActiveKey(historyKey);
-        setStrokeText(historyKey);
+        setCustomStrokeText(null);
 
         const savedRecord: HistoryItem = { tu: historyKey, data: entry, savedAt: Date.now() };
         void putHistoryItemToDb(savedRecord);
@@ -213,7 +211,7 @@ export function App() {
     setLastQuery(item.tu);
     setActiveEntry(item.data);
     setActiveKey(item.tu);
-    setStrokeText(item.data.tu_tieng_nhat);
+    setCustomStrokeText(null);
   }, []);
 
   const handleDeleteHistory = useCallback(
@@ -225,7 +223,7 @@ export function App() {
           const fallback = next.length > 0 ? next[next.length - 1] : null;
           setActiveEntry(fallback ? fallback.data : null);
           setActiveKey(fallback ? fallback.tu : null);
-          setStrokeText(fallback ? fallback.data.tu_tieng_nhat : '');
+          setCustomStrokeText(null);
         }
         return next;
       });
@@ -311,7 +309,7 @@ export function App() {
         executeSearch(selection);
       } else if (lower === 'd') {
         event.preventDefault();
-        setStrokeText(selection);
+        setCustomStrokeText(selection);
         showNotice(`Đang hiển thị thứ tự nét cho "${selection}".`);
       } else if (lower === 'l') {
         event.preventDefault();
@@ -545,42 +543,14 @@ export function App() {
               />
             </div>
 
-            {/* Right Column: Interactive Kanji Stroke Order + Related Vocabulary */}
+            {/* Right Column: Focused Kanji Writing Practice + Related Vocabulary */}
             <div className="order-2 lg:order-3 space-y-5 min-w-0">
-              <section
-                aria-label="Thứ tự nét viết Kanji"
-                className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-              >
-                <div className="mb-3.5 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Thứ tự nét viết
-                  </h2>
-                  {extractKanjiChars(strokeText).length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setKanjiModalState({ chars: extractKanjiChars(strokeText) })
-                      }
-                      className="text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-400 whitespace-nowrap shrink-0"
-                    >
-                      Phân tích Hán-Việt
-                    </button>
-                  )}
-                </div>
-
-                <KanjiStrokeAnimator
-                  text={strokeText}
-                  size={104}
-                  autoplay
-                  onSelectChar={(ch) => {
-                    const all = extractKanjiChars(strokeText);
-                    setKanjiModalState({
-                      chars: all.length > 0 ? all : [ch],
-                      initialChar: ch,
-                    });
-                  }}
-                />
-              </section>
+              <WritingPracticePanel
+                entry={activeEntry}
+                customText={customStrokeText}
+                onClearCustomText={() => setCustomStrokeText(null)}
+                onOpenKanjiModal={(chars, initialChar) => setKanjiModalState({ chars, initialChar })}
+              />
 
               <section
                 aria-label="Từ vựng liên quan"

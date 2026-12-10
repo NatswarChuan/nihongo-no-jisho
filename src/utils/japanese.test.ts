@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   charToKanjiVgCode,
+  deriveWritingPracticeItems,
   extractDrawableChars,
   extractJsonFromModelText,
   extractKanjiChars,
@@ -174,4 +175,66 @@ test('normalizeStudyEntry sanitizes conjugations, sentence tokens, grammar point
   assert.equal(minimal.chia_the, undefined);
   assert.equal(minimal.tach_tu_vung, undefined);
   assert.equal(minimal.ngu_phap, undefined);
+  assert.equal(minimal.cum_tu_luyen_viet, undefined);
+});
+
+test('deriveWritingPracticeItems prefers AI-selected chunks and breaks long sentences into focused phrases', () => {
+  const aiSelected = normalizeStudyEntry(
+    {
+      loai_dau_vao: 'vn_to_jp',
+      tu_tieng_nhat: '今日、上野公園でAV女優さんに会いました。彼女はとてもセクシーで魅力的でした。',
+      cum_tu_luyen_viet: [
+        { cum_tu: '今日', cach_doc: 'きょう', y_nghia: 'Hôm nay' },
+        { cum_tu: '上野公園', cach_doc: 'うえのこうえん', y_nghia: 'Công viên Ueno' },
+        { cum_tu: '女優', cach_doc: 'じょゆう', y_nghia: 'Nữ diễn viên' },
+        { cum_tu: 'AV', cach_doc: '', y_nghia: 'Latin should be filtered out' },
+        { cum_tu: '今日', cach_doc: 'きょう', y_nghia: 'Duplicate' },
+      ],
+    },
+    ''
+  );
+  assert.deepEqual(
+    deriveWritingPracticeItems(aiSelected).map((i) => i.cum_tu),
+    ['今日', '上野公園', '女優']
+  );
+
+  // Fallback from sentence tokenization (skips particles で and を)
+  const tokenizedOnly = normalizeStudyEntry(
+    {
+      loai_dau_vao: 'sentence',
+      tu_tieng_nhat: '図書館で日本語を勉強しています',
+      tach_tu_vung: [
+        { tu_vung: '図書館', cach_doc: 'としょかん', tu_loai: 'Danh từ', y_nghia: 'Thư viện' },
+        { tu_vung: 'で', cach_doc: 'で', tu_loai: 'Trợ từ', y_nghia: 'Ở' },
+        { tu_vung: '日本語', cach_doc: 'にほんご', tu_loai: 'Danh từ', y_nghia: 'Tiếng Nhật' },
+        { tu_vung: 'を', cach_doc: 'を', tu_loai: 'Trợ từ', y_nghia: 'Tân ngữ' },
+        { tu_vung: '勉強しています', dang_tu_dien: '勉強する', cach_doc: 'べんきょうしています', tu_loai: 'Động từ', y_nghia: 'Đang học' },
+      ],
+    },
+    ''
+  );
+  assert.deepEqual(
+    deriveWritingPracticeItems(tokenizedOnly).map((i) => i.cum_tu),
+    ['図書館', '日本語', '勉強する']
+  );
+
+  // Fallback for raw long sentence without AI chunks or tokens: extracts focused Kanji compounds
+  const rawLongSentence = normalizeStudyEntry(
+    {
+      loai_dau_vao: 'sentence',
+      tu_tieng_nhat: '今日、上野公園でAV女優さんに会いました。彼女はとてもセクシーで魅力的でした。',
+    },
+    ''
+  );
+  assert.deepEqual(
+    deriveWritingPracticeItems(rawLongSentence).map((i) => i.cum_tu),
+    ['今日', '上野公園', '女優', '会', '彼女', '魅力的']
+  );
+
+  // Single short word stays single item
+  const shortWord = normalizeStudyEntry({ loai_dau_vao: 'word', tu_tieng_nhat: '食べる' }, '');
+  assert.deepEqual(
+    deriveWritingPracticeItems(shortWord).map((i) => i.cum_tu),
+    ['食べる']
+  );
 });

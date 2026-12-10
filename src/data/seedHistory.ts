@@ -155,6 +155,11 @@ export const SEED_HISTORY: HistoryItem[] = [
           vai_tro: 'Vị ngữ chính (hiện tại tiếp diễn, lịch sự)',
         },
       ],
+      cum_tu_luyen_viet: [
+        { cum_tu: '図書館', cach_doc: 'としょかん', y_nghia: 'Thư viện' },
+        { cum_tu: '日本語', cach_doc: 'にほんご', y_nghia: 'Tiếng Nhật' },
+        { cum_tu: '勉強', cach_doc: 'べんきょう', y_nghia: 'Học tập' },
+      ],
       ngu_phap: [
         {
           cau_truc: 'Địa điểm + で + Động từ',

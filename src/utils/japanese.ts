@@ -1,4 +1,12 @@
-import type { DictionaryEntry, ExampleSentence, HistoryItem, ParsedKanjiSvg, StrokeNumberData, StrokePathData } from '../types/dictionary';
+import type {
+  DictionaryEntry,
+  ExampleSentence,
+  HistoryItem,
+  ParsedKanjiSvg,
+  StrokeNumberData,
+  StrokePathData,
+  WritingPracticeItem,
+} from '../types/dictionary';
 
 const JAPANESE_CHAR_REGEX = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/;
 const KANJI_CHAR_GLOBAL_REGEX = /[\u3400-\u4dbf\u4e00-\u9faf]/g;
@@ -304,6 +312,23 @@ export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery
         .filter((item) => item.cau_truc.length > 0)
     : [];
 
+  const writingItems: WritingPracticeItem[] = [];
+  if (Array.isArray(raw.cum_tu_luyen_viet)) {
+    const seenWriting = new Set<string>();
+    for (const item of raw.cum_tu_luyen_viet) {
+      if (!item || typeof item.cum_tu !== 'string') continue;
+      const cumTu = item.cum_tu.trim();
+      if (!cumTu || seenWriting.has(cumTu)) continue;
+      if (extractDrawableChars(cumTu).length === 0) continue;
+      seenWriting.add(cumTu);
+      writingItems.push({
+        cum_tu: cumTu,
+        cach_doc: typeof item.cach_doc === 'string' && item.cach_doc.trim() ? item.cach_doc.trim() : undefined,
+        y_nghia: typeof item.y_nghia === 'string' && item.y_nghia.trim() ? item.y_nghia.trim() : undefined,
+      });
+    }
+  }
+
   return {
     tu_tieng_nhat: raw.tu_tieng_nhat?.trim() || fallbackQuery.trim(),
     cach_doc: raw.cach_doc?.trim() || '',
@@ -319,6 +344,7 @@ export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery
     chia_the: conjugations.length > 0 ? conjugations : undefined,
     tach_tu_vung: tokens.length > 0 ? tokens : undefined,
     ngu_phap: grammarPoints.length > 0 ? grammarPoints : undefined,
+    cum_tu_luyen_viet: writingItems.length > 0 ? writingItems : undefined,
     giai_thich: Array.isArray(raw.giai_thich)
       ? raw.giai_thich.map((item) => ({
           giai_thich_tieng_nhat: item.giai_thich_tieng_nhat ?? '',
@@ -331,4 +357,108 @@ export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery
       : [],
     vi_du: normalizeExamples(raw.vi_du),
   };
+}
+
+const STANDALONE_PARTICLES = new Set([
+  'は', 'が', 'を', 'に', 'で', 'へ', 'と', 'の', 'も', 'や', 'か', 'ね', 'よ', 'わ', 'ぞ', 'さ',
+  'から', 'まで', 'より', 'けど', 'けれど', 'ので', 'のに', 'です', 'ます', 'でした', 'ました',
+]);
+
+/**
+ * Derives focused, bite-sized Kanji/Japanese writing practice phrases for a DictionaryEntry.
+ * Uses AI-selected `cum_tu_luyen_viet` first; falls back cleanly to meaningful tokens or
+ * Kanji compounds for older history records so long sentences are never dumped whole.
+ */
+export function deriveWritingPracticeItems(entry: DictionaryEntry | null): WritingPracticeItem[] {
+  if (!entry) return [];
+
+  // 1. Prefer AI-curated writing chunks when present and focused
+  if (entry.cum_tu_luyen_viet && entry.cum_tu_luyen_viet.length > 0) {
+    const valid = entry.cum_tu_luyen_viet.filter((item) => {
+      const len = extractDrawableChars(item.cum_tu).length;
+      return len >= 1 && len <= 6;
+    });
+    if (valid.length > 0) {
+      return valid;
+    }
+  }
+
+  const fullText = (entry.tu_tieng_nhat ?? '').trim();
+  const fullDrawableCount = extractDrawableChars(fullText).length;
+  if (fullDrawableCount === 0) return [];
+
+  // 2. For short single words (<= 5 Japanese characters), practice the word directly
+  if (fullDrawableCount <= 5 && entry.loai_dau_vao !== 'sentence') {
+    return [
+      {
+        cum_tu: fullText,
+        cach_doc: entry.cach_doc || undefined,
+        y_nghia: entry.nghia_tieng_viet || undefined,
+      },
+    ];
+  }
+
+  // 3. Fallback from sentence tokenization (`tach_tu_vung`): pick meaningful Kanji/vocab words, skip particles
+  if (entry.tach_tu_vung && entry.tach_tu_vung.length > 0) {
+    const seen = new Set<string>();
+    const kanjiItems: WritingPracticeItem[] = [];
+    const otherItems: WritingPracticeItem[] = [];
+
+    for (const token of entry.tach_tu_vung) {
+      const word = (token.dang_tu_dien || token.tu_vung || '').trim();
+      if (!word || seen.has(word)) continue;
+      if (STANDALONE_PARTICLES.has(word)) continue;
+      if (token.tu_loai && /trợ từ/i.test(token.tu_loai)) continue;
+
+      const drawableLen = extractDrawableChars(word).length;
+      if (drawableLen === 0 || drawableLen > 6) continue;
+
+      seen.add(word);
+      const practiceItem: WritingPracticeItem = {
+        cum_tu: word,
+        cach_doc: token.cach_doc || undefined,
+        y_nghia: token.y_nghia || undefined,
+      };
+      if (extractKanjiChars(word).length > 0) {
+        kanjiItems.push(practiceItem);
+      } else if (drawableLen >= 2) {
+        otherItems.push(practiceItem);
+      }
+    }
+
+    if (kanjiItems.length > 0) {
+      return kanjiItems.slice(0, 8);
+    }
+    if (otherItems.length > 0) {
+      return otherItems.slice(0, 8);
+    }
+  }
+
+  // 4. Fallback for long raw Japanese sentences without tokenization: extract focused Kanji compounds / Katakana keywords
+  const seenChunks = new Set<string>();
+  const kanjiCompounds = fullText.match(/[\u3400-\u4dbf\u4e00-\u9faf]+/g) ?? [];
+  const extractedKanji: WritingPracticeItem[] = [];
+  for (const chunk of kanjiCompounds) {
+    if (!seenChunks.has(chunk)) {
+      seenChunks.add(chunk);
+      extractedKanji.push({ cum_tu: chunk });
+    }
+  }
+  if (extractedKanji.length > 0) {
+    return extractedKanji.slice(0, 8);
+  }
+
+  // If sentence is pure Kana (no Kanji), split on Japanese punctuation into compact phrases
+  const clauses = fullText
+    .split(/[。！？、,.\s]+/)
+    .map((part) => part.trim())
+    .filter((part) => extractDrawableChars(part).length > 0);
+
+  if (clauses.length > 0) {
+    return clauses.slice(0, 6).map((clause) => ({
+      cum_tu: extractDrawableChars(clause).slice(0, 5).join(''),
+    }));
+  }
+
+  return [{ cum_tu: extractDrawableChars(fullText).slice(0, 5).join('') }];
 }

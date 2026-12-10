@@ -46,6 +46,12 @@ export interface GrammarPointItem {
   vi_du?: string;
 }
 
+export interface WritingPracticeItem {
+  cum_tu: string;
+  cach_doc?: string;
+  y_nghia?: string;
+}
+
 export interface DictionaryEntry {
   tu_tieng_nhat: string;
   cach_doc: string;
@@ -64,6 +70,7 @@ export interface DictionaryEntry {
   chia_the?: ConjugationItem[];
   tach_tu_vung?: SentenceTokenItem[];
   ngu_phap?: GrammarPointItem[];
+  cum_tu_luyen_viet?: WritingPracticeItem[];
 }
 
 export interface HistoryItem {
