@@ -16,7 +16,7 @@ async function createClient(): Promise<{ ai: GoogleGenAI; model: string }> {
   if (!apiKey) {
     throw new MissingApiKeyError();
   }
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
   return { ai, model: FIXED_GEMMA_MODEL };
 }
 
@@ -25,6 +25,11 @@ function formatAiError(error: unknown): Error {
   const raw = error instanceof Error ? error.message : String(error);
   if (raw.includes('API_KEY_INVALID') || raw.includes('API key not valid')) {
     return new Error('API key không hợp lệ. Vui lòng kiểm tra lại API key trong mục Cài đặt API Key.');
+  }
+  if (raw.includes('402') || raw.toLowerCase().includes('payment required')) {
+    return new Error(
+      'API key trả về lỗi 402 (Payment Required). Hãy dùng API key thuộc project Free Tier hoặc nạp thêm credit Prepay trong Google AI Studio.'
+    );
   }
   if (raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
     return new Error('API key không có quyền truy cập mô hình Gemma này. Hãy kiểm tra lại trong Google AI Studio.');
@@ -44,7 +49,13 @@ async function withRetry<T>(operation: () => Promise<T>, maxRetries = 1): Promis
       lastError = error;
       if (error instanceof MissingApiKeyError) throw error;
       const msg = error instanceof Error ? error.message : String(error);
-      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+      if (
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('402') ||
+        msg.includes('403') ||
+        msg.includes('404')
+      ) {
         throw formatAiError(error);
       }
       if (attempt < maxRetries) {
