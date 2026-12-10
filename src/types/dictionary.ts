@@ -1,7 +1,7 @@
-export type SearchMode = 'tra-tu' | 'jp-vn' | 'vn-jp';
 export type DictionaryDomain = 'general' | 'it';
 export type AppView = 'dictionary' | 'flashcards';
 export type FlashcardMode = 'kanji' | 'reading';
+export type StudyInputType = 'word' | 'sentence' | 'vn_to_jp';
 
 export interface RelatedVocabItem {
   tu_vung: string;
@@ -22,6 +22,30 @@ export interface ExampleSentence {
   vi_du_tieng_viet: string;
 }
 
+export interface ConjugationItem {
+  ten_the: string;
+  dang_chia: string;
+  cach_doc: string;
+  y_nghia?: string;
+}
+
+export interface SentenceTokenItem {
+  tu_vung: string;
+  dang_tu_dien?: string;
+  cach_doc: string;
+  tu_loai: string;
+  y_nghia: string;
+  vai_tro?: string;
+}
+
+export interface GrammarPointItem {
+  cau_truc: string;
+  cap_do?: string;
+  y_nghia: string;
+  giai_thich: string;
+  vi_du?: string;
+}
+
 export interface DictionaryEntry {
   tu_tieng_nhat: string;
   cach_doc: string;
@@ -29,21 +53,23 @@ export interface DictionaryEntry {
   nghia_tieng_viet: string;
   giai_thich: ExplanationItem[];
   vi_du?: ExampleSentence | ExampleSentence[];
+  // Enhanced Japanese study-reference fields (optional for backward compatibility with v1/v2 history)
+  loai_dau_vao?: StudyInputType;
+  van_ban_goc?: string;
+  romaji?: string;
+  tu_loai?: string;
+  nhom_tu?: string;
+  cap_do_jlpt?: string;
+  ghi_chu_hoc_tap?: string;
+  chia_the?: ConjugationItem[];
+  tach_tu_vung?: SentenceTokenItem[];
+  ngu_phap?: GrammarPointItem[];
 }
 
 export interface HistoryItem {
   tu: string;
   data: DictionaryEntry;
   savedAt?: number;
-}
-
-export interface TranslationResult {
-  tuGoc: string;
-  direction: 'jp-vn' | 'vn-jp';
-  ketQuaDich: string;
-  cachDoc?: string;
-  romaji?: string;
-  ghiChu?: string;
 }
 
 export interface KanjiDetail {

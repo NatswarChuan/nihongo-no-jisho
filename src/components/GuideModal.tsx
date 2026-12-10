@@ -9,7 +9,7 @@ interface GuideModalProps {
 }
 
 const SHORTCUTS: Array<{ keyLabel: string; description: string }> = [
-  { keyLabel: 'Enter', description: 'Thực hiện tra từ hoặc dịch theo chế độ đang chọn' },
+  { keyLabel: 'Enter', description: 'AI tự nhận diện từ, câu tiếng Nhật hoặc tiếng Việt để phân tích chi tiết' },
   { keyLabel: 'Shift + Enter', description: 'Làm mới và yêu cầu AI phân tích lại từ hiện tại' },
   { keyLabel: 's', description: 'Bôi đen từ tiếng Nhật bất kỳ rồi nhấn S để tra cứu nhanh' },
   { keyLabel: 'd', description: 'Bôi đen chữ tiếng Nhật rồi nhấn D để xem thứ tự nét viết' },

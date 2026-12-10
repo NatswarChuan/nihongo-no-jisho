@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
-import type { DictionaryDomain, DictionaryEntry, KanjiDetail, TranslationResult } from '../types/dictionary';
-import { extractJsonFromModelText, normalizeExamples } from '../utils/japanese';
+import type { DictionaryDomain, DictionaryEntry, KanjiDetail } from '../types/dictionary';
+import { extractJsonFromModelText, normalizeStudyEntry } from '../utils/japanese';
 import { FIXED_GEMMA_MODEL, getStoredApiKey } from './apiKeyStorage';
 import { getCachedSvgFromDb, setCachedSvgInDb } from './indexedDb';
 
@@ -32,6 +32,7 @@ function isNonRetryableError(error: unknown): boolean {
   if (error instanceof MissingApiKeyError) return true;
   const msg = error instanceof Error ? error.message : String(error);
   return (
+    msg.includes('PROXY_GENERATION_DISABLED') ||
     msg.includes('API_KEY_INVALID') ||
     msg.includes('API key not valid') ||
     msg.includes('PERMISSION_DENIED') ||
@@ -129,11 +130,9 @@ async function generateWithGemma(
         }
 
         if (isOverloadError(error)) {
-          // Immediately fail over to the next Gemma model in the pool
           continue;
         }
 
-        // Other unexpected error: break inner loop to allow next backoff round or fail
         break;
       }
     }
@@ -146,6 +145,11 @@ function formatAiError(error: unknown): Error {
   if (error instanceof MissingApiKeyError) return error;
   const raw = error instanceof Error ? error.message : String(error);
   const lower = raw.toLowerCase();
+  if (raw.includes('PROXY_GENERATION_DISABLED')) {
+    return new Error(
+      'Môi trường xem trước AI Studio Preview đang chặn gọi generateContent trực tiếp từ trình duyệt (PROXY_GENERATION_DISABLED). Khi bạn build/deploy tĩnh lên GitHub Pages hoặc mở độc lập trên máy, ứng dụng sẽ gọi trực tiếp Google AI bằng API key cá nhân của bạn.'
+    );
+  }
   if (raw.includes('API_KEY_INVALID') || lower.includes('api key not valid')) {
     return new Error('API key không hợp lệ. Vui lòng kiểm tra lại API key trong mục Cài đặt API Key.');
   }
@@ -168,43 +172,108 @@ function formatAiError(error: unknown): Error {
   return new Error(raw || 'Đã xảy ra lỗi khi gọi mô hình Gemma.');
 }
 
-export async function lookupDictionary(
-  term: string,
+/**
+ * Unified Japanese study-reference analysis: AI automatically detects whether the input is
+ * a Japanese word/inflected form, a long Japanese sentence/clause, or Vietnamese text, and
+ * returns a complete learning breakdown (word class, verb/adjective conjugations, sentence
+ * tokenization, grammar points, N5 explanation, and examples).
+ */
+export async function analyzeJapaneseQuery(
+  query: string,
   domain: DictionaryDomain = 'general'
 ): Promise<DictionaryEntry> {
   const { ai, model } = await createClient();
 
   const domainNote =
     domain === 'it'
-      ? 'Ưu tiên giải thích nghĩa của từ/cụm từ trong ngữ cảnh Công nghệ Thông tin (IT / phần mềm) nếu phù hợp, kèm nghĩa thông dụng nếu có.'
-      : 'Giải thích các nghĩa thông dụng nhất trong đời sống, học tập và công việc.';
+      ? 'Ưu tiên giải thích theo ngữ cảnh Công nghệ Thông tin (IT / phần mềm) nếu phù hợp, kèm nghĩa thông dụng.'
+      : 'Giải thích rõ ràng, chuẩn mực theo ngữ cảnh học tập, đời sống và công việc.';
 
-  const prompt = `Bạn là từ điển Nhật - Việt chính xác. Hãy tra cứu và giải thích từ/cụm từ tiếng Nhật: "${term}".
+  const prompt = `Bạn là giáo viên tiếng Nhật và là tài liệu tra cứu học thuật Nhật - Việt chuẩn xác.
+Người học vừa nhập nội dung: "${query}"
 
-Yêu cầu bắt buộc:
-- Giải thích rõ ràng, ngắn gọn bằng tiếng Nhật trình độ N5 dễ hiểu, KHÔNG lặp lại chính từ cần giải thích trong câu giải thích tiếng Nhật (có thể dùng từ đồng nghĩa).
-- Cung cấp phiên âm Hiragana thuần túy (chỉ dùng Hiragana/dấu câu) cho câu giải thích tiếng Nhật.
-- Cung cấp bản dịch tiếng Việt tự nhiên, chính xác.
-- Liệt kê các từ vựng quan trọng xuất hiện trong câu giải thích tiếng Nhật vào danh_sach_tat_ca_tu_vung.
-- Đưa ra 1–2 câu ví dụ ngắn thực tế kèm phiên âm Hiragana và dịch tiếng Việt.
-- Cung cấp âm Hán Việt (viết HOA, ví dụ "NHẬT BẢN NGỮ") nếu từ có chữ Kanji, nếu không có Kanji thì ghi "Không có".
+Hãy TỰ ĐỘNG NHẬN DIỆN loại đầu vào và phân tích đầy đủ để người học hiểu sâu và dùng được ngay:
+1. Nếu là TỪ ĐƠN / CỤM TỪ NGẮN TIẾNG NHẬT (gán "loai_dau_vao": "word"):
+   - Nếu người dùng nhập dạng đã chia thể (vd: 食べませんでした, 静かだった, 行きたい), hãy ghi nguyên văn vào "van_ban_goc", đưa dạng từ điển gốc vào "tu_tieng_nhat", và giải thích rõ dạng đã chia trong "ghi_chu_hoc_tap".
+   - Phân loại CHÍNH XÁC "tu_loai" và "nhom_tu":
+     + Động từ: ghi rõ Nhóm I (Godan / 五段), Nhóm II (Ichidan / 一段) hay Nhóm III (Bất quy tắc する/来る), kèm Tự động từ (自動詞) hoặc Tha động từ (他動詞).
+     + Tính từ: ghi rõ Tính từ đuôi い (イ形容詞) hoặc Tính từ đuôi な (ナ形容詞).
+     + Danh từ (nếu kết hợp được với する hãy ghi rõ Danh từ · Động từ nhóm III する), Phó từ, Trợ từ, Liên từ...
+   - BẮT BUỘC điền mảng "chia_the" đầy đủ nếu từ là Động từ (hoặc Danh từ + する) hoặc Tính từ (い / な):
+     + Động từ: 8–10 thể thiết yếu (Thể từ điển 辞書形, Thể lịch sự ます形, Thể て, Thể phủ định ない形, Thể quá khứ た形, Thể khả năng 可能形, Thể ý chí 意向形, Thể điều kiện ば形, Thể bị động 受身形, Thể sai khiến 使役形).
+     + Tính từ い/な: 6–7 dạng (Hiện tại khẳng định, Hiện tại phủ định, Quá khứ khẳng định, Quá khứ phủ định, Thể nối て/で, Bổ nghĩa danh từ, Dạng phó từ).
+     + Nếu là danh từ thuần túy không chia thể thì để "chia_the": [].
+   - Để "tach_tu_vung": [] và "ngu_phap": [] (trừ khi cụm từ có cấu trúc ngữ pháp đáng chú ý).
+
+2. Nếu là CÂU DÀI / MỆNH ĐỀ TIẾNG NHẬT (gán "loai_dau_vao": "sentence"):
+   - "tu_tieng_nhat": nguyên câu tiếng Nhật; "cach_doc": toàn bộ câu bằng Hiragana có tách khoảng trắng dễ đọc; "romaji": phiên âm Romaji; "nghia_tieng_viet": bản dịch tự nhiên, chuẩn xác.
+   - BẮT BUỘC điền "tach_tu_vung": tách câu thành từng từ vựng/trợ từ/cụm vị ngữ nhỏ theo đúng thứ tự xuất hiện, mỗi mục gồm từ xuất hiện trong câu ("tu_vung"), dạng từ điển ("dang_tu_dien"), cách đọc ("cach_doc"), từ loại/dạng chia ("tu_loai"), nghĩa tiếng Việt ("y_nghia") và vai trò trong câu ("vai_tro").
+   - BẮT BUỘC điền "ngu_phap": liệt kê và giải thích TẤT CẢ các mẫu ngữ pháp, trợ từ quan trọng và cấu trúc chia thể xuất hiện trong câu ("cau_truc", "cap_do", "y_nghia", "giai_thich", "vi_du" kèm dịch tiếng Việt).
+   - "ghi_chu_hoc_tap": giải thích sắc thái lịch sự/suồng sã, thành phần lược bỏ hoặc lưu ý khi áp dụng.
+   - Để "chia_the": [].
+
+3. Nếu là TỪ HOẶC CÂU TIẾNG VIỆT (gán "loai_dau_vao": "vn_to_jp"):
+   - Ghi nguyên văn tiếng Việt vào "van_ban_goc".
+   - Đưa bản dịch tiếng Nhật tự nhiên, chuẩn xác nhất vào "tu_tieng_nhat", kèm "cach_doc", "romaji", "am_han_viet", "nghia_tieng_viet".
+   - Nếu kết quả tiếng Nhật là từ đơn (động từ / tính từ) -> điền đầy đủ "tu_loai", "nhom_tu", "chia_the" như mục 1.
+   - Nếu kết quả tiếng Nhật là câu dài -> điền đầy đủ "tach_tu_vung" và "ngu_phap" như mục 2 để người học hiểu từng từ và ngữ pháp trong câu tiếng Nhật vừa dịch.
+
+Yêu cầu chung cho mọi trường hợp:
+- "cap_do_jlpt": ghi cấp độ tham khảo (vd: "N5", "N4", "N3", "N2", "N1").
+- "am_han_viet": viết HOA nếu có Kanji, không có thì ghi "Không có".
+- "giai_thich": 1 giải thích đơn giản bằng tiếng Nhật trình độ N5 (KHÔNG lặp lại từ gốc nếu là từ đơn), kèm "phien_am_hiragana", "giai_thich_tieng_viet" và "danh_sach_tat_ca_tu_vung".
+- "vi_du": 1–2 câu ví dụ thực tế kèm Hiragana và dịch tiếng Việt.
 - ${domainNote}
 
 CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không giải thích thêm bên ngoài JSON) đúng cấu trúc sau:
 {
-  "tu_tieng_nhat": "Từ hoặc cụm từ tiếng Nhật chuẩn",
-  "cach_doc": "Cách đọc bằng Hiragana/Katakana",
+  "loai_dau_vao": "word",
+  "van_ban_goc": "",
+  "tu_tieng_nhat": "Từ hoặc câu tiếng Nhật chuẩn",
+  "cach_doc": "Cách đọc Hiragana/Katakana",
+  "romaji": "Phiên âm Romaji",
   "am_han_viet": "Âm Hán Việt hoặc Không có",
-  "nghia_tieng_viet": "Nghĩa tiếng Việt ngắn gọn, chính xác",
+  "tu_loai": "Vd: Động từ nhóm II (Ichidan) · Tha động từ",
+  "nhom_tu": "Vd: Nhóm II (一段)",
+  "cap_do_jlpt": "N5",
+  "nghia_tieng_viet": "Nghĩa tiếng Việt hoặc bản dịch tự nhiên",
+  "ghi_chu_hoc_tap": "Ghi chú ngắn gọn giúp người học nhớ lâu và dùng đúng ngữ cảnh",
+  "chia_the": [
+    {
+      "ten_the": "Thể lịch sự (ます形)",
+      "dang_chia": "食べます",
+      "cach_doc": "たべます",
+      "y_nghia": "Ăn (lịch sự)"
+    }
+  ],
+  "tach_tu_vung": [
+    {
+      "tu_vung": "勉強しています",
+      "dang_tu_dien": "勉強する",
+      "cach_doc": "べんきょうしています",
+      "tu_loai": "Động từ nhóm III (thể ています)",
+      "y_nghia": "Đang học tập",
+      "vai_tro": "Vị ngữ chính"
+    }
+  ],
+  "ngu_phap": [
+    {
+      "cau_truc": "V-て + います",
+      "cap_do": "N5",
+      "y_nghia": "Đang làm...",
+      "giai_thich": "Giải thích cách cấu tạo và cách dùng rõ ràng",
+      "vi_du": "今、本を読んでいます。(Bây giờ tôi đang đọc sách.)"
+    }
+  ],
   "giai_thich": [
     {
-      "giai_thich_tieng_nhat": "Giải thích bằng tiếng Nhật N5",
-      "phien_am_hiragana": "Phiên âm Hiragana cho câu giải thích",
-      "giai_thich_tieng_viet": "Dịch nghĩa câu giải thích sang tiếng Việt",
+      "giai_thich_tieng_nhat": "Giải thích tiếng Nhật trình độ N5",
+      "phien_am_hiragana": "Phiên âm Hiragana",
+      "giai_thich_tieng_viet": "Dịch nghĩa câu giải thích",
       "danh_sach_tat_ca_tu_vung": [
         {
-          "tu_vung": "Từ vựng trong giải thích",
-          "cach_doc": "Cách đọc Hiragana",
+          "tu_vung": "Từ vựng",
+          "cach_doc": "Cách đọc",
           "y_nghia": "Nghĩa tiếng Việt"
         }
       ]
@@ -213,8 +282,8 @@ CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không giải
   "vi_du": [
     {
       "vi_du_tieng_nhat": "Câu ví dụ tiếng Nhật",
-      "phien_am_hiragana": "Phiên âm Hiragana cho câu ví dụ",
-      "vi_du_tieng_viet": "Dịch câu ví dụ sang tiếng Việt"
+      "phien_am_hiragana": "Phiên âm Hiragana",
+      "vi_du_tieng_viet": "Dịch câu ví dụ"
     }
   ]
 }`;
@@ -227,65 +296,7 @@ CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không giải
   }
 
   const parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(rawText);
-  return {
-    tu_tieng_nhat: parsed.tu_tieng_nhat?.trim() || term,
-    cach_doc: parsed.cach_doc?.trim() || '',
-    am_han_viet: parsed.am_han_viet?.trim() || 'Không có',
-    nghia_tieng_viet: parsed.nghia_tieng_viet?.trim() || '',
-    giai_thich: Array.isArray(parsed.giai_thich)
-      ? parsed.giai_thich.map((item) => ({
-          giai_thich_tieng_nhat: item.giai_thich_tieng_nhat ?? '',
-          phien_am_hiragana: item.phien_am_hiragana ?? '',
-          giai_thich_tieng_viet: item.giai_thich_tieng_viet ?? '',
-          danh_sach_tat_ca_tu_vung: Array.isArray(item.danh_sach_tat_ca_tu_vung)
-            ? item.danh_sach_tat_ca_tu_vung
-            : [],
-        }))
-      : [],
-    vi_du: normalizeExamples(parsed.vi_du),
-  };
-}
-
-export async function translatePhrase(
-  text: string,
-  direction: 'jp-vn' | 'vn-jp'
-): Promise<TranslationResult> {
-  const { ai, model } = await createClient();
-
-  const instruction =
-    direction === 'jp-vn'
-      ? 'Dịch chính xác và tự nhiên đoạn tiếng Nhật sau sang tiếng Việt. Cung cấp cách đọc Hiragana và Romaji cho câu tiếng Nhật gốc, kèm ghi chú sắc thái ngữ pháp ngắn gọn (nếu cần).'
-      : 'Dịch chính xác và tự nhiên đoạn tiếng Việt sau sang tiếng Nhật lịch sự thông dụng. Cung cấp cách đọc Hiragana và Romaji cho câu tiếng Nhật đã dịch, kèm ghi chú ngắn gọn về cách dùng (nếu cần).';
-
-  const prompt = `${instruction}
-
-Văn bản gốc:
-${text}
-
-CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không thêm chữ giải thích bên ngoài) đúng cấu trúc sau:
-{
-  "ketQuaDich": "Bản dịch tự nhiên",
-  "cachDoc": "Cách đọc Hiragana của phần tiếng Nhật",
-  "romaji": "Phiên âm Romaji của phần tiếng Nhật",
-  "ghiChu": "Ghi chú ngữ cảnh hoặc ngữ pháp ngắn gọn (có thể để chuỗi rỗng)"
-}`;
-
-  const response = await generateWithGemma(ai, model, prompt);
-
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new Error('Không nhận được kết quả dịch từ Gemma.');
-  }
-
-  const parsed = extractJsonFromModelText<Partial<Omit<TranslationResult, 'tuGoc' | 'direction'>>>(rawText);
-  return {
-    tuGoc: text,
-    direction,
-    ketQuaDich: parsed.ketQuaDich?.trim() || '',
-    cachDoc: parsed.cachDoc?.trim() || '',
-    romaji: parsed.romaji?.trim() || '',
-    ghiChu: parsed.ghiChu?.trim() || '',
-  };
+  return normalizeStudyEntry(parsed, query);
 }
 
 export async function recognizeDrawnKanji(imageDataUrl: string): Promise<string[]> {

@@ -8,6 +8,7 @@ import {
   isJapaneseText,
   mergeHistoryEntries,
   normalizeExamples,
+  normalizeStudyEntry,
   parseKanjiVgSvg,
   pickNextCardIndex,
   splitKanjiDetailLines,
@@ -139,4 +140,38 @@ test('extractJsonFromModelText parses direct, markdown-fenced, and wrapped JSON 
   );
   assert.throws(() => extractJsonFromModelText('không có json nào ở đây'));
   assert.throws(() => extractJsonFromModelText('   '));
+});
+
+test('normalizeStudyEntry sanitizes conjugations, sentence tokens, grammar points, and fallbacks', () => {
+  const normalized = normalizeStudyEntry(
+    {
+      loai_dau_vao: 'sentence',
+      tu_tieng_nhat: '  図書館で勉強します  ',
+      cach_doc: ' としょかん で べんきょう します ',
+      tu_loai: 'Câu trần thuật',
+      cap_do_jlpt: 'N5',
+      nghia_tieng_viet: 'Học ở thư viện',
+      chia_the: [{ ten_the: 'Thể ます', dang_chia: '勉強します', cach_doc: 'べんきょうします' }],
+      tach_tu_vung: [
+        { tu_vung: '図書館', cach_doc: 'としょかん', tu_loai: 'Danh từ', y_nghia: 'Thư viện' },
+        { tu_vung: '   ', cach_doc: '', tu_loai: '', y_nghia: '' },
+      ],
+      ngu_phap: [
+        { cau_truc: 'N で', cap_do: 'N5', y_nghia: 'Tại địa điểm', giai_thich: 'Chỉ nơi hành động.' },
+      ],
+    },
+    'fallback'
+  );
+  assert.equal(normalized.loai_dau_vao, 'sentence');
+  assert.equal(normalized.tu_tieng_nhat, '図書館で勉強します');
+  assert.equal(normalized.chia_the?.length, 1);
+  assert.equal(normalized.tach_tu_vung?.length, 1);
+  assert.equal(normalized.ngu_phap?.length, 1);
+
+  const minimal = normalizeStudyEntry({}, '食べる');
+  assert.equal(minimal.tu_tieng_nhat, '食べる');
+  assert.equal(minimal.am_han_viet, 'Không có');
+  assert.equal(minimal.chia_the, undefined);
+  assert.equal(minimal.tach_tu_vung, undefined);
+  assert.equal(minimal.ngu_phap, undefined);
 });

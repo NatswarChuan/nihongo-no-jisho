@@ -5,11 +5,10 @@ import type {
   DictionaryDomain,
   DictionaryEntry,
   HistoryItem,
-  SearchMode,
-  TranslationResult,
+  RelatedVocabItem,
 } from './types/dictionary';
 import { SEED_HISTORY } from './data/seedHistory';
-import { MissingApiKeyError, lookupDictionary, translatePhrase } from './services/api';
+import { MissingApiKeyError, analyzeJapaneseQuery } from './services/api';
 import {
   deleteHistoryItemFromDb,
   getAllHistoryFromDb,
@@ -19,7 +18,7 @@ import {
   putManyHistoryItemsToDb,
   setDbSetting,
 } from './services/indexedDb';
-import { extractKanjiChars, isJapaneseText, mergeHistoryEntries } from './utils/japanese';
+import { extractKanjiChars, mergeHistoryEntries } from './utils/japanese';
 import { speakJapanese } from './utils/speech';
 import { TopBar } from './components/TopBar';
 import { HistorySidebar } from './components/HistorySidebar';
@@ -39,16 +38,17 @@ export function App() {
 
   const [history, setHistory] = useState<HistoryItem[]>(SEED_HISTORY);
   const [queryInput, setQueryInput] = useState('');
-  const [searchMode, setSearchMode] = useState<SearchMode>('tra-tu');
   const [domain, setDomain] = useState<DictionaryDomain>('general');
 
   const [activeEntry, setActiveEntry] = useState<DictionaryEntry | null>(
     SEED_HISTORY[SEED_HISTORY.length - 1].data
   );
+  const [activeKey, setActiveKey] = useState<string | null>(
+    SEED_HISTORY[SEED_HISTORY.length - 1].tu
+  );
   const [strokeText, setStrokeText] = useState<string>(
     SEED_HISTORY[SEED_HISTORY.length - 1].data.tu_tieng_nhat
   );
-  const [translationResult, setTranslationResult] = useState<TranslationResult | null>(null);
   const [lastQuery, setLastQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +101,7 @@ export function App() {
             setHistory(existingHistory);
             const latest = existingHistory[existingHistory.length - 1];
             setActiveEntry(latest.data);
+            setActiveKey(latest.tu);
             setStrokeText(latest.data.tu_tieng_nhat);
           } else if (!seededFlag) {
             await putManyHistoryItemsToDb(SEED_HISTORY);
@@ -109,6 +110,7 @@ export function App() {
           } else {
             setHistory([]);
             setActiveEntry(null);
+            setActiveKey(null);
             setStrokeText('');
           }
         }
@@ -143,102 +145,74 @@ export function App() {
   const executeSearch = useCallback(
     async (
       rawTerm: string,
-      modeOverride?: SearchMode,
       options?: { forceRefresh?: boolean; domainOverride?: DictionaryDomain }
     ) => {
       const term = rawTerm.trim();
       if (!term) {
-        showNotice('Vui lòng nhập từ tiếng Nhật hoặc tiếng Việt cần tra.');
+        showNotice('Vui lòng nhập từ, câu tiếng Nhật hoặc tiếng Việt cần tra cứu.');
         inputRef.current?.focus();
         return;
       }
 
       const activeDomain = options?.domainOverride ?? domain;
-      let effectiveMode: SearchMode = modeOverride ?? searchMode;
-
-      // Auto-route non-Japanese input to VN -> JP translation
-      if (!isJapaneseText(term)) {
-        effectiveMode = 'vn-jp';
-        setSearchMode('vn-jp');
-      } else if (effectiveMode === 'vn-jp') {
-        effectiveMode = 'jp-vn';
-        setSearchMode('jp-vn');
-      }
 
       setActiveView('dictionary');
       setLastQuery(term);
       setError(null);
 
-      if (effectiveMode === 'tra-tu') {
-        // Check local history cache unless forceRefresh
-        if (!options?.forceRefresh) {
-          const cached = history.find((item) => item.tu === term);
-          if (cached) {
-            setTranslationResult(null);
-            setActiveEntry(cached.data);
-            setStrokeText(cached.data.tu_tieng_nhat);
-            return;
-          }
-        }
-
-        setIsLoading(true);
-        setTranslationResult(null);
-        try {
-          const entry = await lookupDictionary(term, activeDomain);
-          setActiveEntry(entry);
-          setStrokeText(entry.tu_tieng_nhat || term);
-          const savedRecord: HistoryItem = { tu: term, data: entry, savedAt: Date.now() };
-          void putHistoryItemToDb(savedRecord);
-          setHistory((prev) => {
-            const withoutDup = prev.filter((item) => item.tu !== term);
-            return [...withoutDup, savedRecord];
-          });
-        } catch (err) {
-          if (err instanceof MissingApiKeyError) {
-            setApiKeyModal({
-              open: true,
-              reason: `Nhập Google AI API key cá nhân để tra cứu từ mới "${term}" bằng Gemma.`,
-            });
-            return;
-          }
-          setError(err instanceof Error ? err.message : 'Lỗi khi tra từ tiếng Nhật.');
-        } finally {
-          setIsLoading(false);
-        }
-      } else {
-        setIsLoading(true);
-        try {
-          const translated = await translatePhrase(term, effectiveMode);
-          setTranslationResult(translated);
-          const jpText = effectiveMode === 'jp-vn' ? term : translated.ketQuaDich;
-          if (isJapaneseText(jpText)) {
-            setStrokeText(jpText);
-          }
-        } catch (err) {
-          if (err instanceof MissingApiKeyError) {
-            setApiKeyModal({
-              open: true,
-              reason: 'Nhập Google AI API key cá nhân để dịch văn bản bằng Gemma trực tiếp trên trình duyệt.',
-            });
-            return;
-          }
-          setError(err instanceof Error ? err.message : 'Lỗi khi dịch văn bản.');
-        } finally {
-          setIsLoading(false);
+      // Check IndexedDB-hydrated history cache unless forceRefresh
+      if (!options?.forceRefresh) {
+        const cached = history.find(
+          (item) =>
+            item.tu === term ||
+            item.data.tu_tieng_nhat === term ||
+            item.data.van_ban_goc === term
+        );
+        if (cached) {
+          setActiveEntry(cached.data);
+          setActiveKey(cached.tu);
+          setStrokeText(cached.data.tu_tieng_nhat);
+          return;
         }
       }
+
+      setIsLoading(true);
+      try {
+        const entry = await analyzeJapaneseQuery(term, activeDomain);
+        const historyKey = entry.tu_tieng_nhat || term;
+        setActiveEntry(entry);
+        setActiveKey(historyKey);
+        setStrokeText(historyKey);
+
+        const savedRecord: HistoryItem = { tu: historyKey, data: entry, savedAt: Date.now() };
+        void putHistoryItemToDb(savedRecord);
+        setHistory((prev) => {
+          const withoutDup = prev.filter((item) => item.tu !== historyKey);
+          return [...withoutDup, savedRecord];
+        });
+      } catch (err) {
+        if (err instanceof MissingApiKeyError) {
+          setApiKeyModal({
+            open: true,
+            reason: `Nhập Google AI API key cá nhân để AI phân tích "${term}".`,
+          });
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Lỗi khi phân tích nội dung.');
+      } finally {
+        setIsLoading(false);
+      }
     },
-    [domain, history, searchMode, showNotice]
+    [domain, history, showNotice]
   );
 
   const handleSelectHistory = useCallback((item: HistoryItem) => {
     setActiveView('dictionary');
-    setSearchMode('tra-tu');
-    setTranslationResult(null);
     setError(null);
     setQueryInput(item.tu);
     setLastQuery(item.tu);
     setActiveEntry(item.data);
+    setActiveKey(item.tu);
     setStrokeText(item.data.tu_tieng_nhat);
   }, []);
 
@@ -247,22 +221,23 @@ export function App() {
       void deleteHistoryItemFromDb(term);
       setHistory((prev) => {
         const next = prev.filter((item) => item.tu !== term);
-        if (activeEntry?.tu_tieng_nhat === term || lastQuery === term) {
+        if (activeKey === term || activeEntry?.tu_tieng_nhat === term || lastQuery === term) {
           const fallback = next.length > 0 ? next[next.length - 1] : null;
           setActiveEntry(fallback ? fallback.data : null);
+          setActiveKey(fallback ? fallback.tu : null);
           setStrokeText(fallback ? fallback.data.tu_tieng_nhat : '');
         }
         return next;
       });
       showNotice(`Đã xóa "${term}" khỏi lịch sử.`);
     },
-    [activeEntry, lastQuery, showNotice]
+    [activeKey, activeEntry, lastQuery, showNotice]
   );
 
   const handleRefreshCurrent = useCallback(() => {
-    const target = activeEntry?.tu_tieng_nhat || queryInput.trim() || lastQuery;
+    const target = activeEntry?.van_ban_goc || activeEntry?.tu_tieng_nhat || queryInput.trim() || lastQuery;
     if (!target) return;
-    executeSearch(target, 'tra-tu', { forceRefresh: true });
+    executeSearch(target, { forceRefresh: true });
   }, [activeEntry, queryInput, lastQuery, executeSearch]);
 
   const handleExportHistory = useCallback(() => {
@@ -277,7 +252,7 @@ export function App() {
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
-      showNotice(`Đã xuất ${history.length} từ vựng ra tệp JSON.`);
+      showNotice(`Đã xuất ${history.length} mục học tập ra tệp JSON.`);
     } catch {
       showNotice('Không thể xuất dữ liệu lịch sử.');
     }
@@ -292,7 +267,7 @@ export function App() {
           setHistory((prev) => {
             const merged = mergeHistoryEntries(prev, parsed);
             void putManyHistoryItemsToDb(merged);
-            showNotice(`Đã nhập và gộp thành công (${merged.length} từ vựng).`);
+            showNotice(`Đã nhập và gộp thành công (${merged.length} mục).`);
             return merged;
           });
           setIsGuideOpen(false);
@@ -333,7 +308,7 @@ export function App() {
       if (lower === 's') {
         event.preventDefault();
         setQueryInput(selection);
-        executeSearch(selection, 'tra-tu');
+        executeSearch(selection);
       } else if (lower === 'd') {
         event.preventDefault();
         setStrokeText(selection);
@@ -367,9 +342,36 @@ export function App() {
     showNotice,
   ]);
 
-  const relatedVocab = useMemo(() => {
-    if (!activeEntry?.giai_thich) return [];
-    return activeEntry.giai_thich.flatMap((item) => item.danh_sach_tat_ca_tu_vung ?? []);
+  // Combine sentence tokens and explanation vocab cleanly without duplicates for right-hand reference table
+  const relatedVocab = useMemo<RelatedVocabItem[]>(() => {
+    if (!activeEntry) return [];
+    const seen = new Set<string>();
+    const list: RelatedVocabItem[] = [];
+
+    const pushItem = (item: RelatedVocabItem) => {
+      const key = item.tu_vung.trim();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      list.push(item);
+    };
+
+    if (activeEntry.tach_tu_vung?.length) {
+      for (const tok of activeEntry.tach_tu_vung) {
+        pushItem({
+          tu_vung: tok.dang_tu_dien || tok.tu_vung,
+          cach_doc: tok.cach_doc,
+          y_nghia: tok.y_nghia,
+        });
+      }
+    }
+
+    for (const exp of activeEntry.giai_thich ?? []) {
+      for (const vocab of exp.danh_sach_tat_ca_tu_vung ?? []) {
+        pushItem(vocab);
+      }
+    }
+
+    return list;
   }, [activeEntry]);
 
   const handleInsertChar = useCallback((char: string) => {
@@ -380,7 +382,7 @@ export function App() {
     (text: string) => {
       setQueryInput(text);
       if (text) {
-        executeSearch(text, 'tra-tu');
+        executeSearch(text);
       }
     },
     [executeSearch]
@@ -421,13 +423,13 @@ export function App() {
             <div className="order-3 lg:order-1">
               <HistorySidebar
                 items={history}
-                activeTerm={activeEntry?.tu_tieng_nhat ?? null}
+                activeTerm={activeKey}
                 onSelect={handleSelectHistory}
                 onDelete={handleDeleteHistory}
               />
             </div>
 
-            {/* Center Column: Search Bar + Dictionary Result */}
+            {/* Center Column: Unified Smart Search Bar + Study Guide Result */}
             <div className="order-1 lg:order-2 space-y-5 min-w-0">
               <section
                 aria-label="Thanh tìm kiếm từ điển"
@@ -436,33 +438,13 @@ export function App() {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    executeSearch(queryInput, searchMode);
+                    executeSearch(queryInput);
                   }}
                   className="space-y-3"
                 >
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <label htmlFor="search-mode-select" className="sr-only">
-                      Chế độ tra cứu
-                    </label>
-                    <select
-                      id="search-mode-select"
-                      value={searchMode}
-                      onChange={(e) => {
-                        const nextMode = e.target.value as SearchMode;
-                        setSearchMode(nextMode);
-                        if (queryInput.trim()) {
-                          executeSearch(queryInput, nextMode);
-                        }
-                      }}
-                      className="h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:w-28 shrink-0"
-                    >
-                      <option value="tra-tu">Tra từ</option>
-                      <option value="jp-vn">JP → VN</option>
-                      <option value="vn-jp">VN → JP</option>
-                    </select>
-
                     <label htmlFor="dictionary-search-input" className="sr-only">
-                      Nhập từ tiếng Nhật hoặc tiếng Việt
+                      Nhập từ, câu tiếng Nhật hoặc tiếng Việt
                     </label>
                     <input
                       ref={inputRef}
@@ -470,11 +452,7 @@ export function App() {
                       type="text"
                       value={queryInput}
                       onChange={(e) => setQueryInput(e.target.value)}
-                      placeholder={
-                        searchMode === 'vn-jp'
-                          ? 'Nhập từ hoặc câu tiếng Việt...'
-                          : 'Nhập từ tiếng Nhật (Kanji, Hiragana, Katakana)...'
-                      }
+                      placeholder="Nhập từ, câu tiếng Nhật hoặc tiếng Việt — AI tự nhận diện..."
                       disabled={isLoading}
                       className="h-10 w-full shrink-0 sm:w-auto sm:min-w-0 sm:flex-1 rounded-lg border border-slate-200 bg-white px-3.5 font-jp text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
@@ -506,7 +484,7 @@ export function App() {
                         className="inline-flex h-10 flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-indigo-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0"
                       >
                         <Search className="h-4 w-4" aria-hidden="true" />
-                        <span>{searchMode === 'tra-tu' ? 'Tra từ' : 'Dịch'}</span>
+                        <span>Tra cứu</span>
                       </button>
                     </div>
                   </div>
@@ -545,7 +523,7 @@ export function App() {
                     </div>
 
                     <span className="hidden sm:inline text-xs text-slate-400 dark:text-slate-500">
-                      Bôi đen từ tiếng Nhật rồi nhấn S (tra) · D (nét) · L (nghe) · K (Kanji)
+                      Bôi đen chữ Nhật rồi nhấn S (tra) · D (nét) · L (nghe) · K (Kanji)
                     </span>
                   </div>
                 </form>
@@ -553,18 +531,15 @@ export function App() {
 
               <DictionaryResultView
                 entry={activeEntry}
-                translation={translationResult}
                 isLoading={isLoading}
                 error={error}
                 lastQuery={lastQuery}
-                onRetry={() => executeSearch(lastQuery || queryInput, searchMode, { forceRefresh: true })}
-                onSwitchToTranslate={() => executeSearch(lastQuery || queryInput, 'jp-vn')}
+                onRetry={() => executeSearch(lastQuery || queryInput, { forceRefresh: true })}
                 onRefreshEntry={handleRefreshCurrent}
                 onOpenKanjiModal={(chars, initialChar) => setKanjiModalState({ chars, initialChar })}
                 onLookupTerm={(term) => {
                   setQueryInput(term);
-                  setSearchMode('tra-tu');
-                  executeSearch(term, 'tra-tu');
+                  executeSearch(term);
                 }}
                 onNotify={showNotice}
               />
@@ -608,12 +583,12 @@ export function App() {
               </section>
 
               <section
-                aria-label="Từ vựng xuất hiện trong giải thích"
+                aria-label="Từ vựng liên quan"
                 className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
               >
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Từ vựng trong giải thích
+                    Từ vựng liên quan
                   </h2>
                   <span className="font-mono text-xs tabular-nums text-slate-400">
                     {relatedVocab.length} mục
@@ -624,8 +599,7 @@ export function App() {
                   items={relatedVocab}
                   onLookupWord={(word) => {
                     setQueryInput(word);
-                    setSearchMode('tra-tu');
-                    executeSearch(word, 'tra-tu');
+                    executeSearch(word);
                   }}
                 />
               </section>

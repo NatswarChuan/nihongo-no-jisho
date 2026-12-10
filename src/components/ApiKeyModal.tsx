@@ -150,7 +150,7 @@ export function ApiKeyModal({ reasonMessage, onSaved, onClose }: ApiKeyModalProp
           </div>
 
           <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-            Ứng dụng chạy trực tiếp trên trình duyệt với mô hình cố định <span className="font-mono">{FIXED_GEMMA_MODEL}</span>. API key, lịch sử từ vựng và cache nét chữ Kanji được lưu cục bộ trong <span className="font-mono">IndexedDB</span> — chỉ dùng API key cá nhân trên thiết bị đáng tin cậy.
+            Ứng dụng chạy thuần client-side trên trình duyệt với mô hình cố định <span className="font-mono">{FIXED_GEMMA_MODEL}</span>. API key, lịch sử từ vựng và cache nét chữ Kanji được lưu cục bộ trong <span className="font-mono">IndexedDB</span> — chỉ nhập API key cá nhân trên thiết bị đáng tin cậy.
           </p>
 
           <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">

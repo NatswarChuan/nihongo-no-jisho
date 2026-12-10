@@ -255,3 +255,80 @@ export function extractJsonFromModelText<T = unknown>(rawText: string): T {
 
   throw new Error('Phản hồi từ Gemma không đúng định dạng JSON hợp lệ.');
 }
+
+/**
+ * Defensively normalizes raw model JSON into a complete, UI-safe DictionaryEntry.
+ */
+export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery: string): DictionaryEntry {
+  const cleanedType =
+    raw.loai_dau_vao === 'word' || raw.loai_dau_vao === 'sentence' || raw.loai_dau_vao === 'vn_to_jp'
+      ? raw.loai_dau_vao
+      : undefined;
+
+  const conjugations = Array.isArray(raw.chia_the)
+    ? raw.chia_the
+        .filter((item) => item && typeof item.ten_the === 'string' && typeof item.dang_chia === 'string')
+        .map((item) => ({
+          ten_the: item.ten_the.trim(),
+          dang_chia: item.dang_chia.trim(),
+          cach_doc: typeof item.cach_doc === 'string' ? item.cach_doc.trim() : '',
+          y_nghia: typeof item.y_nghia === 'string' ? item.y_nghia.trim() : undefined,
+        }))
+        .filter((item) => item.ten_the.length > 0 && item.dang_chia.length > 0)
+    : [];
+
+  const tokens = Array.isArray(raw.tach_tu_vung)
+    ? raw.tach_tu_vung
+        .filter((item) => item && typeof item.tu_vung === 'string')
+        .map((item) => ({
+          tu_vung: item.tu_vung.trim(),
+          dang_tu_dien: typeof item.dang_tu_dien === 'string' ? item.dang_tu_dien.trim() : undefined,
+          cach_doc: typeof item.cach_doc === 'string' ? item.cach_doc.trim() : '',
+          tu_loai: typeof item.tu_loai === 'string' ? item.tu_loai.trim() : '',
+          y_nghia: typeof item.y_nghia === 'string' ? item.y_nghia.trim() : '',
+          vai_tro: typeof item.vai_tro === 'string' ? item.vai_tro.trim() : undefined,
+        }))
+        .filter((item) => item.tu_vung.length > 0)
+    : [];
+
+  const grammarPoints = Array.isArray(raw.ngu_phap)
+    ? raw.ngu_phap
+        .filter((item) => item && typeof item.cau_truc === 'string')
+        .map((item) => ({
+          cau_truc: item.cau_truc.trim(),
+          cap_do: typeof item.cap_do === 'string' ? item.cap_do.trim() : undefined,
+          y_nghia: typeof item.y_nghia === 'string' ? item.y_nghia.trim() : '',
+          giai_thich: typeof item.giai_thich === 'string' ? item.giai_thich.trim() : '',
+          vi_du: typeof item.vi_du === 'string' ? item.vi_du.trim() : undefined,
+        }))
+        .filter((item) => item.cau_truc.length > 0)
+    : [];
+
+  return {
+    tu_tieng_nhat: raw.tu_tieng_nhat?.trim() || fallbackQuery.trim(),
+    cach_doc: raw.cach_doc?.trim() || '',
+    am_han_viet: raw.am_han_viet?.trim() || 'Không có',
+    nghia_tieng_viet: raw.nghia_tieng_viet?.trim() || '',
+    loai_dau_vao: cleanedType,
+    van_ban_goc: raw.van_ban_goc?.trim() || undefined,
+    romaji: raw.romaji?.trim() || undefined,
+    tu_loai: raw.tu_loai?.trim() || undefined,
+    nhom_tu: raw.nhom_tu?.trim() || undefined,
+    cap_do_jlpt: raw.cap_do_jlpt?.trim() || undefined,
+    ghi_chu_hoc_tap: raw.ghi_chu_hoc_tap?.trim() || undefined,
+    chia_the: conjugations.length > 0 ? conjugations : undefined,
+    tach_tu_vung: tokens.length > 0 ? tokens : undefined,
+    ngu_phap: grammarPoints.length > 0 ? grammarPoints : undefined,
+    giai_thich: Array.isArray(raw.giai_thich)
+      ? raw.giai_thich.map((item) => ({
+          giai_thich_tieng_nhat: item.giai_thich_tieng_nhat ?? '',
+          phien_am_hiragana: item.phien_am_hiragana ?? '',
+          giai_thich_tieng_viet: item.giai_thich_tieng_viet ?? '',
+          danh_sach_tat_ca_tu_vung: Array.isArray(item.danh_sach_tat_ca_tu_vung)
+            ? item.danh_sach_tat_ca_tu_vung
+            : [],
+        }))
+      : [],
+    vi_du: normalizeExamples(raw.vi_du),
+  };
+}

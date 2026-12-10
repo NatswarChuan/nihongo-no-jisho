@@ -85,7 +85,7 @@ export function HistorySidebar({ items, activeTerm, onSelect, onDelete }: Histor
                   onClick={() => onSelect(item)}
                   className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 rounded-sm"
                 >
-                  <div className="flex items-baseline gap-2">
+                  <div className="flex items-baseline justify-between gap-2">
                     <span
                       className={`font-jp text-sm font-semibold truncate ${
                         isActive
@@ -95,9 +95,11 @@ export function HistorySidebar({ items, activeTerm, onSelect, onDelete }: Histor
                     >
                       {item.tu}
                     </span>
-                    <span className="font-jp text-xs text-slate-500 truncate dark:text-slate-400">
-                      {item.data.cach_doc}
-                    </span>
+                    {(item.data.nhom_tu || item.data.cap_do_jlpt) && (
+                      <span className="shrink-0 font-jp text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                        {item.data.nhom_tu || item.data.cap_do_jlpt}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-400">
                     {item.data.nghia_tieng_viet}

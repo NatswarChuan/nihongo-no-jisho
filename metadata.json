@@ -1,5 +1,5 @@
 {
   "name": "Nihongo Jisho — Từ điển Nhật Việt",
-  "description": "Từ điển Nhật - Việt hiện đại chạy hoàn toàn trên trình duyệt (client-side), sử dụng API key và bộ nhớ cục bộ của người dùng, tích hợp mô phỏng thứ tự nét Kanji SVG, nhận dạng chữ viết tay, OCR và Flashcards.",
+  "description": "Tài liệu tra cứu và học tiếng Nhật - Việt thuần client-side chạy hoàn toàn trên trình duyệt, sử dụng API key cá nhân và IndexedDB cục bộ, tích hợp chia thể động từ/tính từ, tách từ vựng & ngữ pháp câu, mô phỏng nét Kanji SVG, nhận dạng chữ viết tay, OCR và Flashcards.",
   "requestFramePermissions": []
 }
