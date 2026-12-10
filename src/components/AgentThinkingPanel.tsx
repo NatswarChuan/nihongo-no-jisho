@@ -39,9 +39,10 @@ export function AgentThinkingPanel({ progress, onCancel }: AgentThinkingPanelPro
         progress.phase,
         progress.thoughtText,
         progress.answerBuffer,
-        preview
+        preview,
+        progress.filters
       ),
-    [progress.phase, progress.thoughtText, progress.answerBuffer, preview]
+    [progress.phase, progress.thoughtText, progress.answerBuffer, preview, progress.filters]
   );
 
   const thoughtBlocks = useMemo(
@@ -120,10 +121,12 @@ export function AgentThinkingPanel({ progress, onCancel }: AgentThinkingPanelPro
         </div>
       )}
 
-      {/* 4-Step Linguistic Agent Pipeline */}
+      {/* Dynamic Linguistic Agent Pipeline */}
       <ol
         aria-label="Các bước phân tích của AI"
-        className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+        className={`mt-4 grid grid-cols-1 gap-2.5 ${
+          stages.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+        }`}
       >
         {stages.map((stage, index) => {
           const isActive = stage.status === 'active';

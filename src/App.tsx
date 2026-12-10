@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, PenTool, Search } from 'lucide-react';
-import type {
-  AppView,
-  DictionaryDomain,
-  DictionaryEntry,
-  HistoryItem,
-  RelatedVocabItem,
+import {
+  DEFAULT_ANALYSIS_FILTERS,
+  type AnalysisFilterKey,
+  type AnalysisFilters,
+  type AppView,
+  type DictionaryDomain,
+  type DictionaryEntry,
+  type HistoryItem,
+  type RelatedVocabItem,
 } from './types/dictionary';
 import { SEED_HISTORY } from './data/seedHistory';
 import { MissingApiKeyError, analyzeJapaneseQuery } from './services/api';
@@ -18,11 +21,16 @@ import {
   putManyHistoryItemsToDb,
   setDbSetting,
 } from './services/indexedDb';
-import { extractKanjiChars, mergeHistoryEntries } from './utils/japanese';
+import {
+  entrySatisfiesFilters,
+  extractKanjiChars,
+  mergeHistoryEntries,
+} from './utils/japanese';
 import { speakJapanese } from './utils/speech';
 import type { ThinkingProgressSnapshot } from './utils/thinkingStream';
 import { TopBar } from './components/TopBar';
 import { HistorySidebar } from './components/HistorySidebar';
+import { AnalysisFilterBar } from './components/AnalysisFilterBar';
 import { DictionaryResultView } from './components/DictionaryResultView';
 import { WritingPracticePanel } from './components/WritingPracticePanel';
 import { RelatedVocabTable } from './components/RelatedVocabTable';
@@ -40,6 +48,9 @@ export function App() {
   const [history, setHistory] = useState<HistoryItem[]>(SEED_HISTORY);
   const [queryInput, setQueryInput] = useState('');
   const [domain, setDomain] = useState<DictionaryDomain>('general');
+  const [analysisFilters, setAnalysisFilters] = useState<AnalysisFilters>(
+    DEFAULT_ANALYSIS_FILTERS
+  );
 
   const [activeEntry, setActiveEntry] = useState<DictionaryEntry | null>(
     SEED_HISTORY[SEED_HISTORY.length - 1].data
@@ -94,6 +105,14 @@ export function App() {
           setIsDark(savedTheme === 'dark');
         }
 
+        const savedFilters = await getDbSetting<Partial<AnalysisFilters>>('analysis_filters');
+        if (!cancelled && savedFilters && typeof savedFilters === 'object') {
+          setAnalysisFilters({
+            ...DEFAULT_ANALYSIS_FILTERS,
+            ...savedFilters,
+          });
+        }
+
         const existingHistory = await getAllHistoryFromDb();
         const seededFlag = await getDbSetting<boolean>('seeded');
 
@@ -143,10 +162,38 @@ export function App() {
     });
   }, []);
 
+  const handleToggleFilter = useCallback((key: AnalysisFilterKey) => {
+    setAnalysisFilters((prev) => {
+      const next: AnalysisFilters = { ...prev, [key]: !prev[key] };
+      void setDbSetting('analysis_filters', next);
+      return next;
+    });
+  }, []);
+
+  const handleSelectFilterPreset = useCallback((preset: 'fast' | 'all') => {
+    const next: AnalysisFilters =
+      preset === 'all'
+        ? {
+            chia_the: true,
+            tach_tu_vung: true,
+            ngu_phap: true,
+            giai_thich_n5: true,
+            vi_du: true,
+            luyen_viet: true,
+          }
+        : { ...DEFAULT_ANALYSIS_FILTERS };
+    setAnalysisFilters(next);
+    void setDbSetting('analysis_filters', next);
+  }, []);
+
   const executeSearch = useCallback(
     async (
       rawTerm: string,
-      options?: { forceRefresh?: boolean; domainOverride?: DictionaryDomain }
+      options?: {
+        forceRefresh?: boolean;
+        domainOverride?: DictionaryDomain;
+        filtersOverride?: AnalysisFilters;
+      }
     ) => {
       const term = rawTerm.trim();
       if (!term) {
@@ -156,12 +203,13 @@ export function App() {
       }
 
       const activeDomain = options?.domainOverride ?? domain;
+      const activeFilters = options?.filtersOverride ?? analysisFilters;
 
       setActiveView('dictionary');
       setLastQuery(term);
       setError(null);
 
-      // Check IndexedDB-hydrated history cache unless forceRefresh
+      // Check IndexedDB-hydrated history cache unless forceRefresh or cached entry lacks newly enabled filters
       if (!options?.forceRefresh) {
         const cached = history.find(
           (item) =>
@@ -169,7 +217,7 @@ export function App() {
             item.data.tu_tieng_nhat === term ||
             item.data.van_ban_goc === term
         );
-        if (cached) {
+        if (cached && entrySatisfiesFilters(cached.data, activeFilters)) {
           setActiveEntry(cached.data);
           setActiveKey(cached.tu);
           setCustomStrokeText(null);
@@ -189,16 +237,19 @@ export function App() {
         thoughtText: '',
         answerBuffer: '',
         startedAt,
+        filters: activeFilters,
       });
 
       try {
         const entry = await analyzeJapaneseQuery(term, activeDomain, {
+          filters: activeFilters,
           signal: controller.signal,
           onUpdate: (update) => {
             if (controller.signal.aborted) return;
             setThinkingProgress((prev) => ({
               query: term,
               startedAt: prev?.startedAt ?? startedAt,
+              filters: activeFilters,
               phase: update.phase,
               thoughtText: update.thoughtText,
               answerBuffer: update.answerBuffer,
@@ -240,7 +291,7 @@ export function App() {
         }
       }
     },
-    [domain, history, showNotice]
+    [domain, analysisFilters, history, showNotice]
   );
 
   const handleCancelSearch = useCallback(() => {
@@ -530,6 +581,14 @@ export function App() {
                       </button>
                     </div>
                   </div>
+
+                  {/* User-controlled Analysis Filter Bar */}
+                  <AnalysisFilterBar
+                    filters={analysisFilters}
+                    disabled={isLoading}
+                    onToggleFilter={handleToggleFilter}
+                    onSelectPreset={handleSelectFilterPreset}
+                  />
 
                   {/* Secondary toolbar: Domain preference & quick hint */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">

@@ -105,6 +105,21 @@ test('computeThinkingStages transitions cleanly from connecting -> thinking -> s
   assert.ok(doneStages.every((s) => s.status === 'done'));
 });
 
+test('computeThinkingStages adapts to user-selected filters (3 stages when luyen_viet is off)', () => {
+  const emptyPreview = extractPartialStudyPreview('');
+  const fastStages = computeThinkingStages('thinking', 'Nhận diện Nữ diễn viên -> 女優', '', emptyPreview, {
+    chia_the: false,
+    tach_tu_vung: false,
+    ngu_phap: false,
+    giai_thich_n5: false,
+    vi_du: false,
+    luyen_viet: false,
+  });
+  assert.equal(fastStages.length, 3);
+  assert.equal(fastStages[2].label, 'Trả nghĩa & từ loại');
+  assert.match(fastStages[2].detail, /Chế độ nhanh/);
+});
+
 test('formatDurationSeconds renders 1-decimal tabular seconds', () => {
   assert.equal(formatDurationSeconds(0), '0.0s');
   assert.equal(formatDurationSeconds(1450), '1.5s');

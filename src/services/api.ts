@@ -9,15 +9,22 @@ import {
   type GenerateContentConfig,
   type GenerateContentResponse,
 } from '@google/genai';
-import type { DictionaryDomain, DictionaryEntry, KanjiDetail } from '../types/dictionary';
+import {
+  DEFAULT_ANALYSIS_FILTERS,
+  type AnalysisFilters,
+  type DictionaryDomain,
+  type DictionaryEntry,
+  type KanjiDetail,
+} from '../types/dictionary';
 import { extractJsonFromModelText, normalizeStudyEntry } from '../utils/japanese';
 import { extractPartsFromStreamChunk, type ThinkingPhase } from '../utils/thinkingStream';
 import { FIXED_GEMMA_MODEL, getStoredApiKey } from './apiKeyStorage';
 import {
   HANDWRITING_SCHEMA,
   OCR_SCHEMA,
-  STUDY_ENTRY_SCHEMA,
+  buildStudyEntrySchema,
   buildStudySystemInstruction,
+  getEnabledFilterKeys,
   parseDataUrl,
 } from './genaiSchemas';
 import { getCachedSvgFromDb, setCachedSvgInDb } from './indexedDb';
@@ -30,6 +37,7 @@ export interface AnalysisStreamUpdate {
 }
 
 export interface AnalyzeJapaneseOptions {
+  filters?: AnalysisFilters;
   onUpdate?: (update: AnalysisStreamUpdate) => void;
   signal?: AbortSignal;
 }
@@ -501,8 +509,8 @@ async function generateStreamWithGemma(
 
 /**
  * Unified Japanese study-reference analysis using official @google/genai
- * generateContentStream + thinkingConfig (includeThoughts: true, ThinkingLevel.HIGH)
- * + systemInstruction + responseMimeType + responseSchema.
+ * generateContentStream + dynamic filter-driven responseSchema + fast thinkingConfig.
+ * Only requests sections explicitly selected by the user to minimize latency.
  */
 export async function analyzeJapaneseQuery(
   query: string,
@@ -511,6 +519,8 @@ export async function analyzeJapaneseQuery(
 ): Promise<DictionaryEntry> {
   const { ai, model } = await getAiClient();
   const startedAt = Date.now();
+  const activeFilters = options?.filters ?? DEFAULT_ANALYSIS_FILTERS;
+  const enabledKeys = getEnabledFilterKeys(activeFilters);
 
   options?.onUpdate?.({
     phase: 'connecting',
@@ -518,13 +528,15 @@ export async function analyzeJapaneseQuery(
     answerBuffer: '',
   });
 
-  const systemInstruction = `${buildStudySystemInstruction(domain)}
+  const systemInstruction = buildStudySystemInstruction(domain, activeFilters);
+  const dynamicSchema = buildStudyEntrySchema(activeFilters);
 
-QUY TẮC SUY LUẬN (THINKING):
-- Trong phần suy nghĩ nội bộ, hãy trình bày ngắn gọn bằng tiếng Việt theo từng ý rõ ràng: (1) nhận diện từ/câu/tiếng Việt, (2) xác định nhóm động từ/tính từ hoặc cấu trúc ngữ pháp cốt lõi, (3) chọn lọc các cụm từ Kanji trọng tâm để luyện viết theo nét.`;
+  // Use LOW thinking for fast lookups (0–3 optional sections) and MEDIUM only when 4+ sections are requested
+  const thinkingLevel =
+    enabledKeys.length >= 4 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
 
   const userContent = createUserContent([
-    createPartFromText(`Phân tích chi tiết nội dung học tiếng Nhật sau: "${query}"`),
+    createPartFromText(`Phân tích ngắn gọn và chính xác theo bộ lọc đã chọn: "${query}"`),
   ]);
 
   const plainFallbackContents = createUserContent([
@@ -538,10 +550,10 @@ QUY TẮC SUY LUẬN (THINKING):
     config: {
       systemInstruction,
       responseMimeType: 'application/json',
-      responseSchema: STUDY_ENTRY_SCHEMA,
+      responseSchema: dynamicSchema,
       thinkingConfig: {
         includeThoughts: true,
-        thinkingLevel: ThinkingLevel.HIGH,
+        thinkingLevel,
       },
     },
     plainFallbackContents,
@@ -565,8 +577,16 @@ QUY TẮC SUY LUẬN (THINKING):
   const trimmedThought = thoughtText.trim();
   const elapsedMs = Date.now() - startedAt;
 
+  // Strictly enforce user filter on returned sections even if a fallback model returned extra fields
   return {
     ...entry,
+    chia_the: activeFilters.chia_the ? entry.chia_the : undefined,
+    tach_tu_vung: activeFilters.tach_tu_vung ? entry.tach_tu_vung : undefined,
+    ngu_phap: activeFilters.ngu_phap ? entry.ngu_phap : undefined,
+    giai_thich: activeFilters.giai_thich_n5 ? entry.giai_thich : [],
+    vi_du: activeFilters.vi_du ? entry.vi_du : [],
+    cum_tu_luyen_viet: activeFilters.luyen_viet ? entry.cum_tu_luyen_viet : undefined,
+    bo_loc_ap_dung: enabledKeys,
     ...(trimmedThought ? { qua_trinh_suy_luan: trimmedThought } : {}),
     thoi_gian_suy_luan_ms: elapsedMs,
   };

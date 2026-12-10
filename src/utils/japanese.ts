@@ -356,7 +356,49 @@ export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery
         }))
       : [],
     vi_du: normalizeExamples(raw.vi_du),
+    ...(Array.isArray(raw.bo_loc_ap_dung) ? { bo_loc_ap_dung: raw.bo_loc_ap_dung } : {}),
   };
+}
+
+/**
+ * Checks whether a cached DictionaryEntry already covers every filter key
+ * currently enabled by the user (so toggling a new filter on triggers a fresh AI call).
+ */
+export function entrySatisfiesFilters(
+  entry: DictionaryEntry,
+  filters: Record<string, boolean>
+): boolean {
+  const applied = Array.isArray(entry.bo_loc_ap_dung) ? new Set(entry.bo_loc_ap_dung) : null;
+
+  const hasSection = (key: string): boolean => {
+    if (applied) {
+      return applied.has(key as never);
+    }
+    // Legacy/seed entries without bo_loc_ap_dung metadata
+    switch (key) {
+      case 'chia_the':
+        return Boolean(entry.chia_the && entry.chia_the.length > 0);
+      case 'tach_tu_vung':
+        return Boolean(entry.tach_tu_vung && entry.tach_tu_vung.length > 0);
+      case 'ngu_phap':
+        return Boolean(entry.ngu_phap && entry.ngu_phap.length > 0);
+      case 'giai_thich_n5':
+        return Boolean(entry.giai_thich && entry.giai_thich.length > 0);
+      case 'vi_du':
+        return normalizeExamples(entry.vi_du).length > 0;
+      case 'luyen_viet':
+        return Boolean(entry.cum_tu_luyen_viet && entry.cum_tu_luyen_viet.length > 0);
+      default:
+        return true;
+    }
+  };
+
+  for (const [key, enabled] of Object.entries(filters)) {
+    if (enabled && !hasSection(key)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 const STANDALONE_PARTICLES = new Set([

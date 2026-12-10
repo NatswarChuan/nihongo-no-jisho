@@ -477,11 +477,11 @@ export function DictionaryResultView({
         </section>
       )}
 
-      {/* N5 Japanese Explanations */}
+      {/* Japanese Explanations */}
       {explanations.length > 0 && (
         <section className="mt-6 space-y-5 border-t border-slate-100 pt-5 dark:border-slate-800">
           <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            Giải thích đơn giản (Trình độ N5)
+            Giải thích
           </h2>
 
           {explanations.map((exp, idx) => (

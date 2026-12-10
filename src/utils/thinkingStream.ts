@@ -41,6 +41,7 @@ export interface ThinkingProgressSnapshot {
   thoughtText: string;
   answerBuffer: string;
   startedAt: number;
+  filters?: Partial<Record<'chia_the' | 'tach_tu_vung' | 'ngu_phap' | 'giai_thich_n5' | 'vi_du' | 'luyen_viet', boolean>>;
   retryingNote?: string;
 }
 
@@ -194,18 +195,36 @@ export function extractPartialStudyPreview(answerBuffer: string): PartialStudyPr
   };
 }
 
+const FILTER_STAGE_LABELS: Record<string, string> = {
+  chia_the: 'Chia thể',
+  tach_tu_vung: 'Tách từ',
+  ngu_phap: 'Ngữ pháp',
+  giai_thich_n5: 'Giải thích',
+  vi_du: 'Ví dụ',
+  luyen_viet: 'Nét viết Kanji',
+};
+
 /**
- * Computes real-time linguistic agent stages strictly from actual streaming progress.
+ * Computes real-time linguistic agent stages strictly from actual streaming progress
+ * and the user's selected analysis filters.
  */
 export function computeThinkingStages(
   phase: ThinkingPhase,
   thoughtText: string,
   answerBuffer: string,
-  preview: PartialStudyPreview
+  preview: PartialStudyPreview,
+  filters?: Partial<Record<'chia_the' | 'tach_tu_vung' | 'ngu_phap' | 'giai_thich_n5' | 'vi_du' | 'luyen_viet', boolean>>
 ): ThinkingStageItem[] {
   const hasThought = thoughtText.trim().length > 0;
   const hasAnswer = answerBuffer.trim().length > 0;
   const hasWritingChunks = preview.detectedSections.includes('Cụm từ luyện viết Kanji');
+  const includeWritingStep = filters ? Boolean(filters.luyen_viet) : true;
+
+  const requestedLabels = filters
+    ? Object.entries(filters)
+        .filter(([, enabled]) => Boolean(enabled))
+        .map(([key]) => FILTER_STAGE_LABELS[key] ?? key)
+    : [];
 
   const inputTypeLabel =
     preview.loai_dau_vao === 'sentence'
@@ -247,31 +266,29 @@ export function computeThinkingStages(
   const reasonDetail =
     reasonStatus === 'active'
       ? thoughtBlockCount > 0
-        ? `Đang suy luận sâu (${thoughtBlockCount} luận điểm)`
-        : 'Đang phân tích ngữ nghĩa, từ loại và ngữ pháp'
+        ? `Đang suy luận nhanh (${thoughtBlockCount} luận điểm)`
+        : 'Đang xác định nghĩa, từ loại và cấu trúc'
       : reasonStatus === 'done'
         ? hasThought
           ? `Hoàn tất chuỗi suy luận (${thoughtBlockCount} luận điểm)`
-          : 'Đã phân tích ngữ nghĩa và cấu trúc'
+          : 'Đã phân tích nghĩa và cấu trúc'
         : 'Chờ luồng suy luận bắt đầu';
+
+  const requestedSummary =
+    requestedLabels.length > 0
+      ? `Theo bộ lọc: ${requestedLabels.join(', ')}`
+      : 'Chế độ nhanh: chỉ nghĩa, cách đọc & từ loại';
 
   const structureDetail =
     preview.detectedSections.length > 0
       ? `Đã tạo: ${preview.detectedSections.join(', ')}`
       : structureStatus === 'active'
-        ? 'Đang dựng bảng chia thể, từ vựng và ví dụ'
+        ? requestedSummary
         : structureStatus === 'done'
-          ? 'Đã hoàn tất dữ liệu học tập có cấu trúc'
-          : 'Định dạng bảng chia thể, tách từ và ngữ pháp';
+          ? 'Đã hoàn tất dữ liệu theo bộ lọc'
+          : requestedSummary;
 
-  const writingDetail =
-    writingStatus === 'done'
-      ? 'Sẵn sàng hiển thị tài liệu & nét viết Kanji'
-      : hasWritingChunks || writingStatus === 'active'
-        ? 'Đang lọc các cụm từ Kanji trọng tâm để luyện viết'
-        : 'Chọn lọc cụm từ Kanji phù hợp để viết theo nét';
-
-  return [
+  const stages: ThinkingStageItem[] = [
     {
       id: 'identify',
       label: 'Nhận diện đầu vào',
@@ -286,17 +303,29 @@ export function computeThinkingStages(
     },
     {
       id: 'structure',
-      label: 'Tổng hợp tài liệu học',
+      label: requestedLabels.length === 0 ? 'Trả nghĩa & từ loại' : 'Tổng hợp theo bộ lọc',
       detail: structureDetail,
       status: structureStatus,
     },
-    {
+  ];
+
+  if (includeWritingStep) {
+    const writingDetail =
+      writingStatus === 'done'
+        ? 'Sẵn sàng hiển thị tài liệu & nét viết Kanji'
+        : hasWritingChunks || writingStatus === 'active'
+          ? 'Đang lọc các cụm từ Kanji trọng tâm để luyện viết'
+          : 'Chọn lọc cụm từ Kanji phù hợp để viết theo nét';
+
+    stages.push({
       id: 'writing',
       label: 'Chọn cụm luyện viết Kanji',
       detail: writingDetail,
       status: writingStatus,
-    },
-  ];
+    });
+  }
+
+  return stages;
 }
 
 export function formatDurationSeconds(ms: number): string {

@@ -3,6 +3,25 @@ export type AppView = 'dictionary' | 'flashcards';
 export type FlashcardMode = 'kanji' | 'reading';
 export type StudyInputType = 'word' | 'sentence' | 'vn_to_jp';
 
+export type AnalysisFilterKey =
+  | 'chia_the'
+  | 'tach_tu_vung'
+  | 'ngu_phap'
+  | 'giai_thich_n5'
+  | 'vi_du'
+  | 'luyen_viet';
+
+export type AnalysisFilters = Record<AnalysisFilterKey, boolean>;
+
+export const DEFAULT_ANALYSIS_FILTERS: AnalysisFilters = {
+  chia_the: false,
+  tach_tu_vung: false,
+  ngu_phap: false,
+  giai_thich_n5: false,
+  vi_du: false,
+  luyen_viet: false,
+};
+
 export interface RelatedVocabItem {
   tu_vung: string;
   cach_doc: string;
@@ -71,6 +90,7 @@ export interface DictionaryEntry {
   tach_tu_vung?: SentenceTokenItem[];
   ngu_phap?: GrammarPointItem[];
   cum_tu_luyen_viet?: WritingPracticeItem[];
+  bo_loc_ap_dung?: AnalysisFilterKey[];
   qua_trinh_suy_luan?: string;
   thoi_gian_suy_luan_ms?: number;
 }

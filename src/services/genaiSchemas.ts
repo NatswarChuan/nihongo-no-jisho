@@ -1,119 +1,152 @@
 import { Type, type Schema } from '@google/genai';
-import type { DictionaryDomain } from '../types/dictionary';
+import {
+  DEFAULT_ANALYSIS_FILTERS,
+  type AnalysisFilterKey,
+  type AnalysisFilters,
+  type DictionaryDomain,
+} from '../types/dictionary';
 
-export const STUDY_ENTRY_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  description: 'Kết quả phân tích học tập tiếng Nhật - Việt chuẩn xác cho từ đơn, câu dài hoặc tiếng Việt.',
-  properties: {
-    loai_dau_vao: {
-      type: Type.STRING,
-      enum: ['word', 'sentence', 'vn_to_jp'],
-      description: 'Loại đầu vào tự nhận diện: word (từ/cụm ngắn tiếng Nhật), sentence (câu dài tiếng Nhật), hoặc vn_to_jp (tiếng Việt).',
-    },
-    van_ban_goc: {
-      type: Type.STRING,
-      description: 'Văn bản người dùng đã nhập (khi là tiếng Việt hoặc dạng động từ/tính từ đã chia thể).',
-    },
-    tu_tieng_nhat: {
-      type: Type.STRING,
-      description: 'Từ tiếng Nhật dạng từ điển gốc hoặc câu tiếng Nhật chuẩn.',
-    },
-    cach_doc: {
-      type: Type.STRING,
-      description: 'Cách đọc Hiragana/Katakana (có tách khoảng trắng nếu là câu dài).',
-    },
-    romaji: {
-      type: Type.STRING,
-      description: 'Phiên âm Romaji chuẩn.',
-    },
-    am_han_viet: {
-      type: Type.STRING,
-      description: 'Âm Hán Việt viết HOA nếu có Kanji, nếu không có thì ghi "Không có".',
-    },
-    tu_loai: {
-      type: Type.STRING,
-      description: 'Phân loại từ chi tiết: Động từ nhóm I/II/III kèm Tự/Tha động từ, Tính từ đuôi い/な, Danh từ, Trợ từ, hoặc loại câu.',
-    },
-    nhom_tu: {
-      type: Type.STRING,
-      description: 'Nhãn ngắn gọn phân loại từ: Nhóm I (五段), Nhóm II (一段), Nhóm III (する), Tính từ い, Tính từ な, Danh từ, Phân tích câu...',
-    },
-    cap_do_jlpt: {
-      type: Type.STRING,
-      description: 'Cấp độ JLPT tham khảo: N5, N4, N3, N2 hoặc N1.',
-    },
-    nghia_tieng_viet: {
-      type: Type.STRING,
-      description: 'Nghĩa tiếng Việt hoặc bản dịch tự nhiên, chuẩn xác.',
-    },
-    ghi_chu_hoc_tap: {
-      type: Type.STRING,
-      description: 'Ghi chú học tập ngắn gọn: quy tắc chia thể, sắc thái lịch sự, hoặc lưu ý ngữ cảnh.',
-    },
-    chia_the: {
+const CORE_STUDY_PROPERTIES: Record<string, Schema> = {
+  loai_dau_vao: {
+    type: Type.STRING,
+    enum: ['word', 'sentence', 'vn_to_jp'],
+    description:
+      'Loại đầu vào tự nhận diện: word (từ/cụm ngắn tiếng Nhật), sentence (câu dài tiếng Nhật), hoặc vn_to_jp (tiếng Việt).',
+  },
+  van_ban_goc: {
+    type: Type.STRING,
+    description:
+      'Văn bản người dùng đã nhập (khi là tiếng Việt hoặc dạng động từ/tính từ đã chia thể).',
+  },
+  tu_tieng_nhat: {
+    type: Type.STRING,
+    description: 'Từ tiếng Nhật dạng từ điển gốc hoặc câu tiếng Nhật chuẩn.',
+  },
+  cach_doc: {
+    type: Type.STRING,
+    description: 'Cách đọc Hiragana/Katakana (có tách khoảng trắng nếu là câu dài).',
+  },
+  romaji: {
+    type: Type.STRING,
+    description: 'Phiên âm Romaji chuẩn.',
+  },
+  am_han_viet: {
+    type: Type.STRING,
+    description: 'Âm Hán Việt viết HOA nếu có Kanji, nếu không có thì ghi "Không có".',
+  },
+  tu_loai: {
+    type: Type.STRING,
+    description:
+      'Phân loại từ ngắn gọn: Động từ nhóm I/II/III (Tự/Tha), Tính từ い/な, Danh từ, Trợ từ, hoặc loại câu.',
+  },
+  nhom_tu: {
+    type: Type.STRING,
+    description:
+      'Nhãn ngắn gọn: Nhóm I (五段), Nhóm II (一段), Nhóm III (する), Tính từ い, Tính từ な, Danh từ, Phân tích câu...',
+  },
+  cap_do_jlpt: {
+    type: Type.STRING,
+    description: 'Cấp độ JLPT tham khảo: N5, N4, N3, N2 hoặc N1.',
+  },
+  nghia_tieng_viet: {
+    type: Type.STRING,
+    description: 'Nghĩa tiếng Việt hoặc bản dịch tự nhiên, ngắn gọn, chuẩn xác.',
+  },
+  ghi_chu_hoc_tap: {
+    type: Type.STRING,
+    description: '1 câu ghi chú học tập trọng tâm (quy tắc chia thể, sắc thái hoặc lưu ý ngữ cảnh).',
+  },
+};
+
+const OPTIONAL_SECTION_SCHEMAS: Record<
+  AnalysisFilterKey,
+  { propertyName: string; schema: Schema }
+> = {
+  chia_the: {
+    propertyName: 'chia_the',
+    schema: {
       type: Type.ARRAY,
-      description: 'Bảng chia thể đầy đủ cho động từ (8-10 thể) hoặc tính từ い/な (6-7 dạng). Mảng rỗng nếu không chia thể.',
+      description:
+        'Bảng chia thể trọng tâm cho động từ (6-8 thể chính) hoặc tính từ い/な (5-6 dạng). Mảng rỗng nếu không chia thể.',
       items: {
         type: Type.OBJECT,
         properties: {
           ten_the: { type: Type.STRING, description: 'Tên thể, vd: Thể lịch sự (ます形)' },
           dang_chia: { type: Type.STRING, description: 'Dạng đã chia tiếng Nhật' },
           cach_doc: { type: Type.STRING, description: 'Cách đọc Hiragana' },
-          y_nghia: { type: Type.STRING, description: 'Ý nghĩa / sắc thái tiếng Việt' },
+          y_nghia: { type: Type.STRING, description: 'Ý nghĩa ngắn tiếng Việt' },
         },
         required: ['ten_the', 'dang_chia', 'cach_doc', 'y_nghia'],
       },
     },
-    tach_tu_vung: {
+  },
+  tach_tu_vung: {
+    propertyName: 'tach_tu_vung',
+    schema: {
       type: Type.ARRAY,
-      description: 'Tách câu dài thành từng từ vựng/trợ từ nhỏ theo thứ tự xuất hiện. Mảng rỗng nếu là từ đơn.',
+      description:
+        'Tách câu thành từng từ vựng/trợ từ nhỏ theo thứ tự xuất hiện. Mảng rỗng nếu là từ đơn.',
       items: {
         type: Type.OBJECT,
         properties: {
           tu_vung: { type: Type.STRING, description: 'Từ xuất hiện trong câu' },
-          dang_tu_dien: { type: Type.STRING, description: 'Dạng từ điển gốc (nếu khác dạng trong câu)' },
+          dang_tu_dien: {
+            type: Type.STRING,
+            description: 'Dạng từ điển gốc (nếu khác dạng trong câu)',
+          },
           cach_doc: { type: Type.STRING, description: 'Cách đọc Hiragana' },
           tu_loai: { type: Type.STRING, description: 'Từ loại hoặc dạng chia thể' },
-          y_nghia: { type: Type.STRING, description: 'Nghĩa tiếng Việt' },
-          vai_tro: { type: Type.STRING, description: 'Vai trò ngữ pháp trong câu' },
+          y_nghia: { type: Type.STRING, description: 'Nghĩa tiếng Việt ngắn' },
+          vai_tro: { type: Type.STRING, description: 'Vai trò ngắn trong câu' },
         },
         required: ['tu_vung', 'cach_doc', 'tu_loai', 'y_nghia'],
       },
     },
-    ngu_phap: {
+  },
+  ngu_phap: {
+    propertyName: 'ngu_phap',
+    schema: {
       type: Type.ARRAY,
-      description: 'Danh sách các mẫu ngữ pháp, trợ từ và cấu trúc quan trọng trong câu.',
+      description: 'Các mẫu ngữ pháp, trợ từ và cấu trúc chính cần lưu ý.',
       items: {
         type: Type.OBJECT,
         properties: {
           cau_truc: { type: Type.STRING, description: 'Mẫu cấu trúc ngữ pháp, vd: V-て + います' },
           cap_do: { type: Type.STRING, description: 'Cấp độ JLPT, vd: N5' },
           y_nghia: { type: Type.STRING, description: 'Ý nghĩa tiếng Việt ngắn gọn' },
-          giai_thich: { type: Type.STRING, description: 'Giải thích cách dùng và cấu tạo' },
-          vi_du: { type: Type.STRING, description: 'Câu ví dụ minh họa kèm bản dịch tiếng Việt' },
+          giai_thich: { type: Type.STRING, description: 'Giải thích ngắn gọn cách dùng (1-2 câu)' },
+          vi_du: { type: Type.STRING, description: '1 ví dụ ngắn kèm nghĩa tiếng Việt' },
         },
         required: ['cau_truc', 'y_nghia', 'giai_thich'],
       },
     },
-    cum_tu_luyen_viet: {
+  },
+  luyen_viet: {
+    propertyName: 'cum_tu_luyen_viet',
+    schema: {
       type: Type.ARRAY,
-      description: 'Danh sách các từ vựng hoặc cụm từ ngắn (1–5 ký tự tiếng Nhật) đáng luyện viết nét Kanji/Kana nhất, tách nhỏ từ câu dài (bỏ trợ từ, dấu câu, chữ Latin).',
+      description:
+        'Các từ/cụm từ ngắn (1–5 ký tự tiếng Nhật) đáng luyện viết nét Kanji/Kana nhất, tách nhỏ từ câu dài (bỏ trợ từ, dấu câu, chữ Latin).',
       items: {
         type: Type.OBJECT,
         properties: {
           cum_tu: {
             type: Type.STRING,
-            description: 'Từ hoặc cụm ngắn cần luyện viết (ưu tiên từ chứa Kanji, dạng gọn 1–5 chữ, vd: 今日, 上野公園, 女優, 会う, 彼女, 魅力的).',
+            description:
+              'Từ hoặc cụm ngắn cần luyện viết (1–5 chữ, vd: 今日, 上野公園, 女優, 会う, 彼女, 魅力的).',
           },
-          cach_doc: { type: Type.STRING, description: 'Cách đọc Hiragana/Katakana của cụm từ' },
+          cach_doc: { type: Type.STRING, description: 'Cách đọc Hiragana/Katakana' },
           y_nghia: { type: Type.STRING, description: 'Nghĩa tiếng Việt ngắn gọn' },
         },
         required: ['cum_tu', 'cach_doc', 'y_nghia'],
       },
     },
-    giai_thich: {
+  },
+  giai_thich_n5: {
+    propertyName: 'giai_thich',
+    schema: {
       type: Type.ARRAY,
-      description: 'Giải thích đơn giản bằng tiếng Nhật trình độ N5.',
+      description: '1 giải thích ngắn gọn, dễ hiểu bằng tiếng Nhật kèm từ vựng chính.',
       items: {
         type: Type.OBJECT,
         properties: {
@@ -141,9 +174,12 @@ export const STUDY_ENTRY_SCHEMA: Schema = {
         ],
       },
     },
-    vi_du: {
+  },
+  vi_du: {
+    propertyName: 'vi_du',
+    schema: {
       type: Type.ARRAY,
-      description: '1 đến 2 câu ví dụ thực tế kèm phiên âm Hiragana và dịch tiếng Việt.',
+      description: '1 đến 2 câu ví dụ ngắn thực tế kèm phiên âm Hiragana và dịch tiếng Việt.',
       items: {
         type: Type.OBJECT,
         properties: {
@@ -155,17 +191,64 @@ export const STUDY_ENTRY_SCHEMA: Schema = {
       },
     },
   },
-  required: [
+};
+
+export const ALL_FILTER_KEYS: readonly AnalysisFilterKey[] = [
+  'chia_the',
+  'tach_tu_vung',
+  'ngu_phap',
+  'giai_thich_n5',
+  'vi_du',
+  'luyen_viet',
+] as const;
+
+export function getEnabledFilterKeys(filters: AnalysisFilters): AnalysisFilterKey[] {
+  return ALL_FILTER_KEYS.filter((key) => Boolean(filters[key]));
+}
+
+/**
+ * Dynamically builds a minimal @google/genai responseSchema containing ONLY
+ * the core dictionary fields plus the sections explicitly enabled by the user.
+ * Omitting unchecked fields dramatically cuts output tokens and latency.
+ */
+export function buildStudyEntrySchema(
+  filters: AnalysisFilters = DEFAULT_ANALYSIS_FILTERS
+): Schema {
+  const properties: Record<string, Schema> = { ...CORE_STUDY_PROPERTIES };
+  const required: string[] = [
     'loai_dau_vao',
     'tu_tieng_nhat',
     'cach_doc',
     'am_han_viet',
     'nghia_tieng_viet',
-    'cum_tu_luyen_viet',
-    'giai_thich',
-    'vi_du',
-  ],
-};
+  ];
+
+  for (const key of ALL_FILTER_KEYS) {
+    if (filters[key]) {
+      const def = OPTIONAL_SECTION_SCHEMAS[key];
+      properties[def.propertyName] = def.schema;
+      required.push(def.propertyName);
+    }
+  }
+
+  return {
+    type: Type.OBJECT,
+    description:
+      'Kết quả phân tích học tập tiếng Nhật - Việt ngắn gọn, chính xác theo đúng các mục người học yêu cầu.',
+    properties,
+    required,
+  };
+}
+
+/** Full schema (all sections enabled) preserved for compatibility and schema tests. */
+export const STUDY_ENTRY_SCHEMA: Schema = buildStudyEntrySchema({
+  chia_the: true,
+  tach_tu_vung: true,
+  ngu_phap: true,
+  giai_thich_n5: true,
+  vi_du: true,
+  luyen_viet: true,
+});
 
 export const HANDWRITING_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -174,7 +257,8 @@ export const HANDWRITING_SCHEMA: Schema = {
     candidates: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: 'Mỗi phần tử là đúng 1 ký tự Kanji, Hiragana hoặc Katakana, xếp theo độ chính xác giảm dần.',
+      description:
+        'Mỗi phần tử là đúng 1 ký tự Kanji, Hiragana hoặc Katakana, xếp theo độ chính xác giảm dần.',
     },
   },
   required: ['candidates'],
@@ -197,42 +281,64 @@ export const OCR_SCHEMA: Schema = {
   required: ['text', 'lines'],
 };
 
-export function buildStudySystemInstruction(domain: DictionaryDomain): string {
+export function buildStudySystemInstruction(
+  domain: DictionaryDomain,
+  filters: AnalysisFilters = DEFAULT_ANALYSIS_FILTERS
+): string {
   const domainNote =
     domain === 'it'
-      ? 'Ưu tiên giải thích theo ngữ cảnh Công nghệ Thông tin (IT / phần mềm) nếu phù hợp, kèm nghĩa thông dụng.'
-      : 'Giải thích rõ ràng, chuẩn mực theo ngữ cảnh học tập, đời sống và công việc.';
+      ? 'Ưu tiên sắc thái Công nghệ Thông tin (IT / phần mềm) nếu phù hợp, kèm nghĩa phổ thông.'
+      : 'Giải thích súc tích, chuẩn mực theo ngữ cảnh học tập và đời sống.';
 
-  return `Bạn là giáo viên tiếng Nhật và tài liệu tra cứu học thuật Nhật - Việt chuẩn xác.
-Hãy tự động nhận diện loại đầu vào của người học và trả về dữ liệu JSON đúng schema:
+  const sectionRules: string[] = [];
 
-1. TỪ ĐƠN / CỤM TỪ NGẮN TIẾNG NHẬT (loai_dau_vao = "word"):
-- Nếu người học nhập dạng đã chia thể (vd: 食べませんでした, 静かだった, 行きたい), lưu nguyên văn vào van_ban_goc, đưa dạng từ điển gốc vào tu_tieng_nhat, và giải thích dạng đã chia trong ghi_chu_hoc_tap.
-- Phân loại chính xác tu_loai và nhom_tu:
-  * Động từ: Nhóm I (Godan / 五段), Nhóm II (Ichidan / 一段), Nhóm III (Bất quy tắc する/来る) kèm Tự động từ (自動詞) hoặc Tha động từ (他動詞).
-  * Tính từ: Tính từ đuôi い (イ形容詞) hoặc Tính từ đuôi な (ナ形容詞).
-  * Danh từ (ghi rõ nếu đi với する -> Danh từ · Động từ nhóm III する), Phó từ, Trợ từ, Liên từ...
-- Điền đầy đủ chia_the nếu là Động từ (8–10 thể: Từ điển 辞書形, Lịch sự ます形, Thể て, Phủ định ない形, Quá khứ た形, Khả năng 可能形, Ý chí 意向形, Điều kiện ば形, Bị động 受身形, Sai khiến 使役形) hoặc Tính từ い/な (6–7 dạng: Hiện tại khẳng định/phủ định, Quá khứ khẳng định/phủ định, Thể nối て/で, Bổ nghĩa danh từ, Dạng phó từ). Danh từ thuần để mảng rỗng [].
-- Để tach_tu_vung = [] và ngu_phap = [] (trừ khi cụm từ có điểm ngữ pháp nổi bật).
+  if (filters.chia_the) {
+    sectionRules.push(
+      '- chia_the: Điền bảng chia thể trọng tâm nếu là Động từ (6–8 thể: 辞書形, ます形, て形, ない形, た形, 可能形, 意向形, ば形) hoặc Tính từ い/な (5–6 dạng chính). Nếu là danh từ thuần hoặc câu thì trả [].'
+    );
+  }
+  if (filters.tach_tu_vung) {
+    sectionRules.push(
+      '- tach_tu_vung: Tách câu/cụm thành từng từ vựng/trợ từ theo thứ tự kèm dang_tu_dien, cach_doc, tu_loai, y_nghia, vai_tro. Từ đơn thì trả [].'
+    );
+  }
+  if (filters.ngu_phap) {
+    sectionRules.push(
+      '- ngu_phap: Liệt kê và giải thích ngắn gọn (1–2 câu/mục) các mẫu ngữ pháp, trợ từ và dạng chia thể quan trọng kèm 1 ví dụ ngắn.'
+    );
+  }
+  if (filters.luyen_viet) {
+    sectionRules.push(
+      '- cum_tu_luyen_viet: Từ đơn trả 1 mục gốc. Câu dài KHÔNG gom cả câu; tách thành 2–6 từ/cụm ngắn (1–5 chữ) chứa Kanji trọng tâm, bỏ trợ từ (は, が, を, に, で, の...), dấu câu và chữ Latin (vd: 今日, 上野公園, 女優, 会う, 彼女, 魅力的).'
+    );
+  }
+  if (filters.giai_thich_n5) {
+    sectionRules.push(
+      '- giai_thich: Đúng 1 giải thích ngắn gọn, dễ hiểu bằng tiếng Nhật kèm phiên âm Hiragana, dịch tiếng Việt và danh sách từ khóa chính.'
+    );
+  }
+  if (filters.vi_du) {
+    sectionRules.push(
+      '- vi_du: 1–2 câu ví dụ ngắn gọn, tự nhiên kèm Hiragana và dịch tiếng Việt.'
+    );
+  }
 
-2. CÂU DÀI / MỆNH ĐỀ TIẾNG NHẬT (loai_dau_vao = "sentence"):
-- tu_tieng_nhat là nguyên câu; cach_doc là toàn bộ câu bằng Hiragana có tách khoảng trắng dễ đọc; nghia_tieng_viet là bản dịch tự nhiên.
-- BẮT BUỘC điền tach_tu_vung tách từng từ vựng/trợ từ/vị ngữ theo đúng thứ tự kèm dang_tu_dien, cach_doc, tu_loai, y_nghia, vai_tro.
-- BẮT BUỘC điền ngu_phap liệt kê và giải thích tất cả cấu trúc ngữ pháp, trợ từ và cách chia thể xuất hiện trong câu (kèm ví dụ và bản dịch tiếng Việt).
-- Để chia_the = [].
+  const activeSectionsBlock =
+    sectionRules.length > 0
+      ? `CHỈ TRẢ VỀ CÁC MỤC NGƯỜI DÙNG ĐÃ CHỌN SAU (KHÔNG tự thêm mục ngoài schema):\n${sectionRules.join('\n')}`
+      : 'NGƯỜI DÙNG CHỈ CHỌN TRA NHANH NGHĨA & TỪ LOẠI: Chỉ điền các trường cốt lõi (tu_tieng_nhat, cach_doc, romaji, am_han_viet, tu_loai, nhom_tu, cap_do_jlpt, nghia_tieng_viet, ghi_chu_hoc_tap), KHÔNG sinh thêm bảng chia thể, ngữ pháp, tách từ, giải thích hay ví dụ.';
 
-3. TỪ HOẶC CÂU TIẾNG VIỆT (loai_dau_vao = "vn_to_jp"):
-- Lưu nguyên văn tiếng Việt vào van_ban_goc, đưa bản dịch tiếng Nhật tự nhiên nhất vào tu_tieng_nhat.
-- Nếu kết quả là từ đơn (động từ/tính từ), điền đầy đủ tu_loai, nhom_tu, chia_the.
-- Nếu kết quả là câu dài, điền đầy đủ tach_tu_vung và ngu_phap.
+  return `Bạn là tài liệu tra cứu học tiếng Nhật - Việt chuẩn xác, súc tích và phản hồi nhanh.
+Tự nhận diện loại đầu vào (word / sentence / vn_to_jp) và trả về JSON khớp CHÍNH XÁC schema đã khai báo:
+- Nếu là từ tiếng Nhật đã chia thể, lưu dạng gốc vào tu_tieng_nhat và nguyên văn vào van_ban_goc.
+- Nếu là tiếng Việt (vn_to_jp), lưu nguyên văn vào van_ban_goc và dịch sang tiếng Nhật tự nhiên nhất vào tu_tieng_nhat.
+- Luôn điền chuẩn xác tu_loai, nhom_tu (Nhóm I 五段 / Nhóm II 一段 / Nhóm III する / Tính từ い / Tính từ な / Danh từ / Phân tích câu), cap_do_jlpt, nghia_tieng_viet và 1 câu ghi_chu_hoc_tap ngắn gọn.
+- ${domainNote}
 
-Yêu cầu chung:
-- cum_tu_luyen_viet (BẮT BUỘC): Chọn lọc các từ/cụm từ phù hợp nhất để người học luyện viết theo nét Kanji:
-  * Nếu là từ đơn ngắn: trả về 1 mục chính là từ đó (dạng từ điển gốc).
-  * Nếu là câu dài (tiếng Nhật hoặc câu tiếng Việt được dịch sang tiếng Nhật): KHÔNG gom cả câu vào một mục. Hãy chia nhỏ thành 2–8 từ vựng / cụm từ trọng tâm có chứa Kanji hoặc từ khóa quan trọng (mỗi mục dài 1–5 chữ), loại bỏ trợ từ đứng riêng (は, が, を, に, で, の, と...), dấu câu và chữ cái Latin. Ví dụ câu "今日、上野公園でAV女優さんに会いました。彼女はとてもセクシーで魅力的でした。" -> tách thành các mục luyện viết: 今日, 上野公園, 女優, 会う, 彼女, 魅力的.
-- giai_thich: 1 giải thích ngắn bằng tiếng Nhật trình độ N5 (không lặp lại từ gốc nếu là từ đơn), kèm phiên âm Hiragana, dịch tiếng Việt và danh sách từ vựng.
-- vi_du: 1–2 câu ví dụ thực tế kèm Hiragana và dịch tiếng Việt.
-- ${domainNote}`;
+${activeSectionsBlock}
+
+QUY TẮC SUY LUẬN NHANH (THINKING):
+- Giữ phần suy nghĩ cực kỳ súc tích (tối đa 2–3 gạch đầu dòng ngắn bằng tiếng Việt, dưới 60 từ) tập trung đúng vào các mục người dùng đã chọn, rồi xuất JSON ngay.`;
 }
 
 export function parseDataUrl(imageDataUrl: string): { mimeType: string; data: string } {
