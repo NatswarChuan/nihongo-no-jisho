@@ -5,7 +5,7 @@ import {
   setDbSetting,
 } from './indexedDb';
 
-export const FIXED_GEMMA_MODEL = 'gemma-3-27b-it' as const;
+export const FIXED_GEMMA_MODEL = 'gemma-4-26b-a4b-it' as const;
 
 export async function getStoredApiKey(): Promise<string> {
   await migrateLegacyLocalStorageToIndexedDb();

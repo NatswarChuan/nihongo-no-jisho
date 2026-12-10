@@ -11,13 +11,76 @@ export class MissingApiKeyError extends Error {
   }
 }
 
+let resolvedGemmaModel: string = FIXED_GEMMA_MODEL;
+
 async function createClient(): Promise<{ ai: GoogleGenAI; model: string }> {
   const apiKey = await getStoredApiKey();
   if (!apiKey) {
     throw new MissingApiKeyError();
   }
   const ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
-  return { ai, model: FIXED_GEMMA_MODEL };
+  return { ai, model: resolvedGemmaModel };
+}
+
+function isNotFoundError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('is not found');
+}
+
+async function resolveAvailableGemmaModel(ai: GoogleGenAI): Promise<string | null> {
+  try {
+    const pager = await ai.models.list();
+    const candidates: string[] = [];
+    for await (const m of pager) {
+      const name = (m.name ?? '').replace(/^models\//, '');
+      const actions = m.supportedActions ?? [];
+      const supportsGenerate =
+        actions.length === 0 || actions.includes('generateContent');
+      if (name.toLowerCase().includes('gemma') && supportsGenerate) {
+        candidates.push(name);
+      }
+    }
+    if (candidates.length === 0) return null;
+
+    const preferredOrder = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it', 'gemma-3-27b-it', 'gemma-3-12b-it'];
+    for (const preferred of preferredOrder) {
+      if (candidates.includes(preferred)) {
+        return preferred;
+      }
+    }
+    // Prefer instruction-tuned (-it) Gemma model if available
+    const itModel = candidates.find((c) => c.endsWith('-it'));
+    return itModel ?? candidates[0];
+  } catch {
+    return null;
+  }
+}
+
+async function generateWithGemma(
+  ai: GoogleGenAI,
+  initialModel: string,
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents']
+) {
+  return withRetry(async () => {
+    try {
+      return await ai.models.generateContent({
+        model: initialModel,
+        contents,
+      });
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        const discovered = await resolveAvailableGemmaModel(ai);
+        if (discovered && discovered !== initialModel) {
+          resolvedGemmaModel = discovered;
+          return await ai.models.generateContent({
+            model: discovered,
+            contents,
+          });
+        }
+      }
+      throw error;
+    }
+  });
 }
 
 function formatAiError(error: unknown): Error {
@@ -117,12 +180,7 @@ CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không giải
   ]
 }`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: prompt,
-    })
-  );
+  const response = await generateWithGemma(ai, model, prompt);
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -173,12 +231,7 @@ CHỈ trả về duy nhất một đối tượng JSON hợp lệ (không thêm 
   "ghiChu": "Ghi chú ngữ cảnh hoặc ngữ pháp ngắn gọn (có thể để chuỗi rỗng)"
 }`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: prompt,
-    })
-  );
+  const response = await generateWithGemma(ai, model, prompt);
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -200,27 +253,22 @@ export async function recognizeDrawnKanji(imageDataUrl: string): Promise<string[
   const { ai, model } = await createClient();
   const cleanBase64 = imageDataUrl.includes(',') ? imageDataUrl.split(',')[1] : imageDataUrl;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: 'image/png',
-              data: cleanBase64,
-            },
-          },
-          {
-            text: `Nhận dạng chữ tiếng Nhật (Kanji, Hiragana hoặc Katakana) được viết tay trong hình.
+  const response = await generateWithGemma(ai, model, {
+    parts: [
+      {
+        inlineData: {
+          mimeType: 'image/png',
+          data: cleanBase64,
+        },
+      },
+      {
+        text: `Nhận dạng chữ tiếng Nhật (Kanji, Hiragana hoặc Katakana) được viết tay trong hình.
 Trả về tối đa 8 ký tự ứng viên khả dĩ nhất, sắp xếp theo độ chính xác giảm dần. Mỗi phần tử chỉ chứa duy nhất 1 ký tự tiếng Nhật.
 CHỈ trả về duy nhất một đối tượng JSON hợp lệ đúng cấu trúc sau:
 {"candidates": ["字", "学"]}`,
-          },
-        ],
       },
-    })
-  );
+    ],
+  });
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) return [];
@@ -234,26 +282,21 @@ export async function recognizeImageText(
   const { ai, model } = await createClient();
   const cleanBase64 = imageDataUrl.includes(',') ? imageDataUrl.split(',')[1] : imageDataUrl;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: 'image/png',
-              data: cleanBase64,
-            },
-          },
-          {
-            text: `Trích xuất chính xác toàn bộ văn bản tiếng Nhật (Kanji, Hiragana, Katakana) có trong vùng hình ảnh này. Bỏ qua chú thích furigana nhỏ nếu gây lặp chữ.
+  const response = await generateWithGemma(ai, model, {
+    parts: [
+      {
+        inlineData: {
+          mimeType: 'image/png',
+          data: cleanBase64,
+        },
+      },
+      {
+        text: `Trích xuất chính xác toàn bộ văn bản tiếng Nhật (Kanji, Hiragana, Katakana) có trong vùng hình ảnh này. Bỏ qua chú thích furigana nhỏ nếu gây lặp chữ.
 CHỈ trả về duy nhất một đối tượng JSON hợp lệ đúng cấu trúc sau:
 {"text": "Văn bản gộp không dư khoảng trắng", "lines": ["Dòng 1", "Dòng 2"]}`,
-          },
-        ],
       },
-    })
-  );
+    ],
+  });
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) return { text: '', lines: [] };
