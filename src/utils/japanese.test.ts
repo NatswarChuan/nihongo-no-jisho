@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  charToKanjiVgCode,
+  extractDrawableChars,
+  extractKanjiChars,
+  isJapaneseText,
+  mergeHistoryEntries,
+  normalizeExamples,
+  parseKanjiVgSvg,
+  pickNextCardIndex,
+  splitKanjiDetailLines,
+} from './japanese';
+import type { HistoryItem } from '../types/dictionary';
+
+test('isJapaneseText detects Japanese vs Vietnamese/Latin strings', () => {
+  assert.equal(isJapaneseText('日本語'), true);
+  assert.equal(isJapaneseText('ひらがな'), true);
+  assert.equal(isJapaneseText('システム開発'), true);
+  assert.equal(isJapaneseText('xin chào tiếng Việt'), false);
+  assert.equal(isJapaneseText('   '), false);
+});
+
+test('extractKanjiChars returns unique Kanji in original order', () => {
+  assert.deepEqual(extractKanjiChars('日本語の日本'), ['日', '本', '語']);
+  assert.deepEqual(extractKanjiChars('ひらがな'), []);
+});
+
+test('extractDrawableChars extracts Kanji and Kana characters', () => {
+  assert.deepEqual(extractDrawableChars('食べる!'), ['食', 'べ', 'る']);
+});
+
+test('charToKanjiVgCode pads Unicode code point to 5 lowercase hex digits', () => {
+  assert.equal(charToKanjiVgCode('日'), '065e5');
+  assert.equal(charToKanjiVgCode('あ'), '03042');
+  assert.equal(charToKanjiVgCode('一'), '04e00');
+});
+
+test('parseKanjiVgSvg extracts paths and stroke number coordinates', () => {
+  const sampleSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="109" height="109" viewBox="0 0 109 109">
+      <g id="kvg:StrokePaths_04e00">
+        <path id="kvg:04e00-s1" d="M11,54.25c3.19,0.62,6.25,0.75,9.73,0.5c20.64-1.5,50.39-5.12,68.58-5.24c3.6-0.02,5.77,0.24,7.57,0.49"/>
+      </g>
+      <g id="kvg:StrokeNumbers_04e00">
+        <text transform="matrix(1 0 0 1 4.25 54.13)">1</text>
+      </g>
+    </svg>
+  `;
+  const parsed = parseKanjiVgSvg(sampleSvg);
+  assert.equal(parsed.viewBox, '0 0 109 109');
+  assert.equal(parsed.strokes.length, 1);
+  assert.equal(parsed.strokes[0].id, 'kvg:04e00-s1');
+  assert.equal(parsed.numbers.length, 1);
+  assert.equal(parsed.numbers[0].label, '1');
+  assert.equal(parsed.numbers[0].x, 4.25);
+  assert.equal(parsed.numbers[0].y, 54.13);
+});
+
+test('mergeHistoryEntries deduplicates and preserves valid entries', () => {
+  const existing: HistoryItem[] = [
+    {
+      tu: '開発',
+      data: {
+        tu_tieng_nhat: '開発',
+        cach_doc: 'かいはつ',
+        am_han_viet: 'KHAI PHÁT',
+        nghia_tieng_viet: 'Phát triển',
+        giai_thich: [],
+      },
+    },
+  ];
+  const imported = [
+    {
+      tu: '日本語',
+      data: {
+        tu_tieng_nhat: '日本語',
+        cach_doc: 'にほんご',
+        am_han_viet: 'NHẬT BẢN NGỮ',
+        nghia_tieng_viet: 'Tiếng Nhật',
+        giai_thich: [],
+      },
+    },
+    {
+      tu: '開発',
+      data: {
+        tu_tieng_nhat: '開発',
+        cach_doc: 'かいはつ',
+        am_han_viet: 'KHAI PHÁT',
+        nghia_tieng_viet: 'Phát triển (bản nhập)',
+        giai_thich: [],
+      },
+    },
+  ];
+
+  const merged = mergeHistoryEntries(existing, imported);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].tu, '日本語');
+  assert.equal(merged[1].tu, '開発');
+  assert.equal(merged[1].data.nghia_tieng_viet, 'Phát triển (bản nhập)');
+  assert.throws(() => mergeHistoryEntries(existing, { bad: true }));
+});
+
+test('normalizeExamples supports both v1 object and v2 array format', () => {
+  assert.equal(
+    normalizeExamples({ vi_du_tieng_nhat: '日本語を勉強します。', vi_du_tieng_viet: 'Tôi học tiếng Nhật.' }).length,
+    1
+  );
+  assert.equal(
+    normalizeExamples([
+      { vi_du_tieng_nhat: 'A', vi_du_tieng_viet: 'A' },
+      { vi_du_tieng_nhat: 'B', vi_du_tieng_viet: 'B' },
+    ]).length,
+    2
+  );
+  assert.equal(normalizeExamples(undefined).length, 0);
+});
+
+test('pickNextCardIndex never repeats current index when total > 1', () => {
+  assert.equal(pickNextCardIndex(1, 0, () => 0), 0);
+  assert.equal(pickNextCardIndex(3, 1, () => 0.4), 2);
+  assert.equal(pickNextCardIndex(3, 2, () => 0.9), 0);
+});
+
+test('splitKanjiDetailLines splits ## sections cleanly', () => {
+  assert.deepEqual(splitKanjiDetailLines('Một.##Cùng.##'), ['Một.', 'Cùng.']);
+});

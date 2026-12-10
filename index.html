@@ -1,196 +1,30 @@
 <!DOCTYPE html>
-<html lang="en" style="height: 100%;">
-
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
-
-    <link rel="stylesheet" href="./public/css/style.css">
-    <!-- Tác giả -->
-    <meta name="author" content="NWVMC aka NatswarChuan">
-    <!-- icon -->
-    <link rel="icon" href="./public/img/logo.jpeg" type="image/jpeg">
-    <link rel="apple-touch-icon" href="./public/img/logo.jpeg">
-    <!-- SEO -->
-    <title>Từ điển Nhật Việt</title>
-    <meta name="description"
-        content="Mô tả ngắn gọn về trang web của bạn. Ví dụ: Từ điển Nhật Việt với nhiều tính năng hữu ích như tra từ, nghe phát âm, ...">
-    <meta name="keywords" content="từ điển nhật việt, tra từ tiếng nhật, học tiếng nhật, nihongo, jisho">
-    <meta name="robots" content="index, follow">
-    <link rel="canonical" href="https://chuanvm1999.github.io/nihongo-no-jisho/">
-    <!-- Open Graph -->
-    <meta property="og:title" content="Tiêu đề trang web - Từ điển Nhật Việt">
-    <meta property="og:description" content="Mô tả ngắn gọn về trang web của bạn.">
-    <meta property="og:image" content="https://chuanvm1999.github.io/nihongo-no-jisho/public/img/logo.jpeg">
-    <!-- Thay thế bằng URL hình ảnh của bạn -->
-    <meta property="og:url" content="https://chuanvm1999.github.io/nihongo-no-jisho/">
-    <meta property="og:type" content="website">
-</head>
-
-<body class="bg-gray-100 font-sans">
-
-    <div class="h-full flex flex-col md:flex-row">
-        <!-- Cột lịch sử tìm kiếm (bên trái hoặc trên cùng) -->
-        <div class="md:w-1/3 md:mr-2 flex-grow md:flex-shrink-0">
-            <div class="bg-white rounded-lg shadow-md divide-gray-200 h-full p-4 overflow-y-auto">
-                <ul id="lichSuTimKiem">
-                    <!-- Danh sách từ đã tìm kiếm sẽ hiển thị ở đây -->
-                </ul>
-            </div>
-        </div>
-
-        <!-- Cột tìm kiếm và kết quả (ở giữa) -->
-        <div class="md:w-1/3 md:mx-2 flex flex-col flex-grow">
-            <!-- Phần nhập từ và nút chức năng -->
-            <div id="search-col" class="bg-white rounded-lg shadow-md overflow-hidden mb-4 p-4">
-                <div class="flex flex-col md:flex-row items-center w-full gap-2">
-                    <!-- Dropdown selection cho chức năng dịch -->
-                    <select id="dich-ngon-ngu"
-                        class="border rounded-lg py-2 px-1 text-gray-700 leading-tight focus:outline-none focus:shadow-outline md:w-auto w-full">
-                        <option value="tra-tu">Tra từ</option>
-                        <option value="jp-vn">JP > VN</option>
-                        <option value="vn-jp">VN > JP</option>
-                    </select>
-
-                    <input type="text" id="tuTiengNhat" placeholder="Nhập từ tiếng Nhật"
-                        class="flex-grow shadow appearance-none border rounded-lg py-2 px-1 text-gray-700 leading-tight focus:outline-none focus:shadow-outline md:mx-2 w-full md:w-auto">
-
-                    <div class="flex flex-row items-center gap-2 md:flex-grow-0">
-                        <button id="btnVe" onclick="openDrawKanjiModal()"
-                            class="bg-green-500 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg focus:outline-none focus:shadow-outline">
-                            <i class="fa-solid fa-pen"></i>
-                        </button>
-                        <button id="btnAnh" onclick="openImageCropModal()"
-                            class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg focus:outline-none focus:shadow-outline">
-                            <i class="fa-solid fa-camera"></i>
-                        </button>
-                        <button id="btnTraTu"
-                            class="bg-indigo-500 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-lg focus:outline-none focus:shadow-outline">
-                            <i class="fa-solid fa-magnifying-glass"></i>
-                        </button>
-                    </div>
-                </div>
-
-                <div id="iframe-draw-wrapper-mobile" class="md:hidden mt-2" style="height: 350px;"></div>
-                <div id="iframe-image-wrapper-mobile" class="md:hidden mt-2" style="height: 350px; display: none;">
-                    <iframe src="https://chuanvm1999.github.io/nihongo-no-jisho/iframe/crop.html" width="100%" height="350px"
-                        sandbox="allow-scripts allow-same-origin"></iframe>
-                </div>
-
-
-                <div class="mt-2 text-right">
-                    <button id="btnThayDoiAPIKey" class="my-1 text-yellow-500 hover:text-yellow-700 font-bold text-lg">
-                        <i class="fas fa-cog"></i>
-                    </button>
-                    <button id="btnHuongDan" class="my-1 text-blue-500 hover:text-blue-700 font-bold text-lg">
-                        <i class="fas fa-question-circle"></i>
-                    </button>
-                    <button id="btnTra"
-                        class="hidden my-1 bg-yellow-300 hover:bg-yellow-400 text-yellow-800 font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline">
-                        Tra từ
-                    </button>
-                    <button id="btnLamMoi"
-                        class="my-1 bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline">
-                        Làm mới
-                    </button>
-                    <button id="btn-mazii"
-                        class="my-1 bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded ml-2 focus:outline-none focus:shadow-outline">
-                        Mazii
-                    </button>
-                    <button id="btn-flip-card"
-                        class="my-1 bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded ml-2 focus:outline-none focus:shadow-outline">
-                        Flip Card
-                    </button>
-                </div>
-            </div>
-
-            <div id="ketQua" class="px-6 py-4 bg-white rounded-lg shadow-md overflow-y-auto mb-4"></div>
-
-            <!-- Loading -->
-            <div id="loading" class="hidden px-6 py-4 flex justify-center">
-                <div class="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-gray-900"></div>
-            </div>
-        </div>
-
-        <!-- Cột danh sách từ vựng (bên phải hoặc dưới cùng) -->
-        <div class="md:w-1/3 md:ml-2 flex-grow" id="right-column">
-            <div class="bg-white rounded-lg shadow-md divide-gray-200 h-full p-4 flex flex-col">
-                <div id="btn-draw-list" class="flex justify-center mt-4 space-x-4 flex-wrap">
-                    <button id="btn-draw-p"
-                        class="bg-green-500 hover:bg-green-700 text-white font-bold py-2 px-4 rounded m-1">PLAY</button>
-                    <button id="btn-draw-s"
-                        class="bg-red-500 hover:bg-red-700 text-white font-bold py-2 px-4 rounded m-1">STOP</button>
-                    <button id="btn-draw-n"
-                        class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded m-1">NEXT</button>
-                    <button id="btn-draw-b"
-                        class="bg-yellow-500 hover:bg-yellow-700 text-white font-bold py-2 px-4 rounded m-1">BACK</button>
-                    <button id="btn-draw-r"
-                        class="bg-gray-500 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded m-1">RESET</button>
-                </div>
-
-                <div id="kanjiSvg" class="kanji-svg flex flex-wrap justify-center flex-grow overflow-y-auto">
-                </div>
-
-                <div id="danhSachTuVung" class="flex-grow overflow-y-auto">
-                </div>
-            </div>
-        </div>
-    </div>
-    <script type="importmap">
-        {
-          "imports": {
-            "@google/generative-ai": "https://esm.run/@google/generative-ai"
-          }
-        }
-      </script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/raphael/2.1.2/raphael-min.js"></script>
-    <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
-    <script src="./public/js/data/kanjiDataJSON.js"></script>
-    <script src="./public/js/jquery.dmak.min.js"></script>
-    <script src="./public/js/dmak.js"></script>
-    <script src="./public/js/dmakLoader.js"></script>
-    <script type="module" src="./public/js/fe.js">
-    </script>
-
-    <div id="overlay" class="overlay"></div>
-    <div id="drawKanjiModal" class="modal fixed inset-0 overflow-y-auto h-full w-full">
-        <div
-            class="modal-content relative top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-white rounded-lg shadow-lg p-1">
-            <div class="modal-header w-full">
-                <div class="modal-header w-full flex items-center justify-between p-4">
-                    <span class="cursor-move text-gray-600">
-                        <i class="fas fa-grip-lines"></i>
-                    </span>
-                    <span onclick="closeDrawKanjiModal()" class="cursor-pointer text-gray-500 hover:text-gray-700">
-                        <i class="fas fa-times"></i>
-                    </span>
-                </div>
-
-            </div>
-        </div>
-    </div>
-
-    <div id="imageCropModal" class="modal fixed inset-0 overflow-y-auto h-full w-full" style="display: none;">
-        <div
-            class="modal-content relative top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-white rounded-lg shadow-lg p-1">
-            <div class="modal-header w-full">
-                <div class="modal-header w-full flex items-center justify-between p-4">
-                    <span class="cursor-move text-gray-600">
-                        <i class="fas fa-grip-lines"></i>
-                    </span>
-                    <span onclick="closeImageCropModal()" class="cursor-pointer text-gray-500 hover:text-gray-700">
-                        <i class="fas fa-times"></i>
-                    </span>
-                </div>
-                <iframe src="https://chuanvm1999.github.io/nihongo-no-jisho/iframe/crop.html" width="400px" height="200px"
-                    sandbox="allow-scripts allow-same-origin"></iframe>
-            </div>
-        </div>
-    </div>
-    <script src="./public/js/drawKanjiModal.js"></script>
-</body>
-
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nihongo Jisho — Từ điển Nhật Việt</title>
+    <meta
+      name="description"
+      content="Từ điển Nhật - Việt hiện đại tích hợp AI phân tích ngữ nghĩa trình độ N5, mô phỏng thứ tự nét chữ Kanji bằng SVG, nhận dạng chữ viết tay, trích xuất chữ từ hình ảnh (OCR) và thẻ ghi nhớ Flashcards."
+    />
+    <meta property="og:title" content="Nihongo Jisho — Từ điển Nhật Việt" />
+    <meta
+      property="og:description"
+      content="Từ điển Nhật - Việt hiện đại tích hợp AI phân tích ngữ nghĩa trình độ N5, mô phỏng thứ tự nét chữ Kanji bằng SVG, nhận dạng chữ viết tay, trích xuất chữ từ hình ảnh (OCR) và thẻ ghi nhớ Flashcards."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="/img/logo.jpeg" type="image/jpeg" />
+    <link rel="apple-touch-icon" href="/img/logo.jpeg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+JP:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-indigo-100 selection:text-indigo-900 dark:selection:bg-indigo-900/60 dark:selection:text-indigo-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>
