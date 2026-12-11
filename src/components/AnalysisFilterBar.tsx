@@ -38,6 +38,16 @@ export const ANALYSIS_FILTER_OPTIONS: readonly FilterOptionMeta[] = [
     label: 'AI chọn nét viết',
     description: 'AI tự chọn cụm Kanji kèm cách đọc để luyện viết',
   },
+  {
+    key: 'muc_do_lich_su',
+    label: 'Kính ngữ',
+    description: 'So sánh 3 mức độ: Thân mật, Lịch sự và Kính ngữ công sở',
+  },
+  {
+    key: 'sac_thai',
+    label: 'Sắc thái',
+    description: 'Từ đồng nghĩa, trái nghĩa và lỗi dùng sai thường gặp',
+  },
 ] as const;
 
 interface AnalysisFilterBarProps {
@@ -58,39 +68,39 @@ export function AnalysisFilterBar({
   const isAllPreset = selectedCount === ANALYSIS_FILTER_OPTIONS.length;
 
   return (
-    <div className="space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+    <div className="space-y-2 border-t border-stone-100 pt-2.5 dark:border-stone-800/80">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-500 dark:text-slate-400">
-          <span className="font-medium text-slate-700 dark:text-slate-300">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-stone-500 dark:text-stone-400">
+          <span className="font-medium text-stone-700 dark:text-stone-300">
             Nội dung trả về
           </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+          <span aria-hidden="true" className="text-stone-300 dark:text-stone-700">
             ·
           </span>
           <span>
             {selectedCount === 0
               ? 'Chỉ nghĩa & từ loại (nhanh nhất)'
-              : `Nghĩa & từ loại + ${selectedCount} mục đã chọn`}
+              : `Nghĩa & từ loại + ${selectedCount} mục`}
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
             disabled={disabled || isFastPreset}
             onClick={() => onSelectPreset('fast')}
-            className="text-xs font-medium text-slate-500 transition-colors hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:text-indigo-400 whitespace-nowrap shrink-0"
+            className="text-xs font-medium text-stone-500 transition-colors hover:text-[#C83E2B] disabled:opacity-35 dark:text-stone-400 dark:hover:text-[#E05A47] whitespace-nowrap shrink-0"
           >
             Chỉ nghĩa
           </button>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+          <span aria-hidden="true" className="text-stone-300 dark:text-stone-700">
             ·
           </span>
           <button
             type="button"
             disabled={disabled || isAllPreset}
             onClick={() => onSelectPreset('all')}
-            className="text-xs font-medium text-slate-500 transition-colors hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:text-indigo-400 whitespace-nowrap shrink-0"
+            className="text-xs font-medium text-stone-500 transition-colors hover:text-[#C83E2B] disabled:opacity-35 dark:text-stone-400 dark:hover:text-[#E05A47] whitespace-nowrap shrink-0"
           >
             Chọn tất cả
           </button>
@@ -112,13 +122,13 @@ export function AnalysisFilterBar({
               aria-pressed={active}
               title={option.description}
               onClick={() => onToggleFilter(option.key)}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:opacity-50 whitespace-nowrap shrink-0 ${
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C83E2B] disabled:opacity-50 whitespace-nowrap shrink-0 ${
                 active
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700/80 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  ? 'border-[#1E4068]/35 bg-[#1E4068]/[0.07] text-[#1E4068] dark:border-[#86B3E6]/40 dark:bg-[#86B3E6]/12 dark:text-[#A9CBF2]'
+                  : 'border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 dark:border-stone-800 dark:bg-[#141413] dark:text-stone-300 dark:hover:bg-stone-800'
               }`}
             >
-              {active && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+              {active && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
               <span>{option.label}</span>
             </button>
           );

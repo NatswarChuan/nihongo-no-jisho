@@ -5,6 +5,12 @@
   --font-sans: "Plus Jakarta Sans", "Noto Sans JP", system-ui, -apple-system, sans-serif;
   --font-jp: "Noto Sans JP", "Plus Jakarta Sans", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-vermilion: #C83E2B;
+  --color-vermilion-dark: #A93120;
+  --color-vermilion-soft: #E05A47;
+  --color-aiiro: #1E4068;
+  --color-aiiro-soft: #86B3E6;
 }
 
 @layer base {
@@ -56,3 +62,27 @@
     stroke-dashoffset: 0 !important;
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .printable-worksheet,
+  .printable-worksheet * {
+    visibility: visible;
+  }
+  .printable-worksheet {
+    position: absolute;
+    inset: 0;
+    background: #ffffff !important;
+    color: #111110 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+

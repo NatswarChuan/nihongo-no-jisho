@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, PenTool, Search } from 'lucide-react';
 import {
   DEFAULT_ANALYSIS_FILTERS,
   type AnalysisFilterKey,
   type AnalysisFilters,
   type AppView,
-  type DictionaryDomain,
   type DictionaryEntry,
   type HistoryItem,
   type RelatedVocabItem,
+  type ScenarioPhrase,
 } from './types/dictionary';
 import { SEED_HISTORY } from './data/seedHistory';
-import { MissingApiKeyError, analyzeJapaneseQuery } from './services/api';
+import {
+  MissingApiKeyError,
+  analyzeJapaneseQuery,
+  fetchAdditionalSection,
+} from './services/api';
 import {
   deleteHistoryItemFromDb,
   getAllHistoryFromDb,
@@ -21,6 +24,7 @@ import {
   putManyHistoryItemsToDb,
   setDbSetting,
 } from './services/indexedDb';
+import { buildAnkiCsv, downloadTextFile } from './utils/exportTools';
 import {
   entrySatisfiesFilters,
   extractKanjiChars,
@@ -30,24 +34,28 @@ import { speakJapanese } from './utils/speech';
 import type { ThinkingProgressSnapshot } from './utils/thinkingStream';
 import { TopBar } from './components/TopBar';
 import { HistorySidebar } from './components/HistorySidebar';
-import { AnalysisFilterBar } from './components/AnalysisFilterBar';
+import { CommandSearchBox } from './components/CommandSearchBox';
+import { SelectionPopover } from './components/SelectionPopover';
 import { DictionaryResultView } from './components/DictionaryResultView';
 import { WritingPracticePanel } from './components/WritingPracticePanel';
+import { LocalKanjiBreakdownPanel } from './components/LocalKanjiBreakdownPanel';
 import { RelatedVocabTable } from './components/RelatedVocabTable';
 import { KanjiDetailModal } from './components/KanjiDetailModal';
 import { HandwritingModal } from './components/HandwritingModal';
 import { ImageOcrModal } from './components/ImageOcrModal';
 import { FlashcardsView } from './components/FlashcardsView';
+import { ScenariosView } from './components/ScenariosView';
 import { GuideModal } from './components/GuideModal';
 import { ApiKeyModal } from './components/ApiKeyModal';
 
 export function App() {
   const [activeView, setActiveView] = useState<AppView>('dictionary');
   const [isDark, setIsDark] = useState<boolean>(false);
+  const [isHistoryCollapsed, setIsHistoryCollapsed] = useState<boolean>(false);
 
   const [history, setHistory] = useState<HistoryItem[]>(SEED_HISTORY);
   const [queryInput, setQueryInput] = useState('');
-  const [domain, setDomain] = useState<DictionaryDomain>('general');
+  const [deepThinking, setDeepThinking] = useState<boolean>(false);
   const [analysisFilters, setAnalysisFilters] = useState<AnalysisFilters>(
     DEFAULT_ANALYSIS_FILTERS
   );
@@ -61,6 +69,7 @@ export function App() {
   const [customStrokeText, setCustomStrokeText] = useState<string | null>(null);
   const [lastQuery, setLastQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingSection, setLoadingSection] = useState<AnalysisFilterKey | null>(null);
   const [thinkingProgress, setThinkingProgress] = useState<ThinkingProgressSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,46 +102,57 @@ export function App() {
     }, 3600);
   }, []);
 
-  // Hydrate theme and history from IndexedDB on initial mount
+  // Hydrate theme, preferences, and history from IndexedDB on initial mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         await migrateLegacyLocalStorageToIndexedDb();
 
-        const savedTheme = await getDbSetting<'dark' | 'light'>('theme');
-        if (!cancelled && savedTheme) {
-          setIsDark(savedTheme === 'dark');
-        }
+        const [
+          savedTheme,
+          savedFilters,
+          savedDeepThinking,
+          savedCollapsed,
+          existingHistory,
+          seededFlag,
+        ] = await Promise.all([
+          getDbSetting<'dark' | 'light'>('theme'),
+          getDbSetting<Partial<AnalysisFilters>>('analysis_filters'),
+          getDbSetting<boolean>('deep_thinking'),
+          getDbSetting<boolean>('history_collapsed'),
+          getAllHistoryFromDb(),
+          getDbSetting<boolean>('seeded'),
+        ]);
 
-        const savedFilters = await getDbSetting<Partial<AnalysisFilters>>('analysis_filters');
-        if (!cancelled && savedFilters && typeof savedFilters === 'object') {
+        if (cancelled) return;
+
+        if (savedTheme) setIsDark(savedTheme === 'dark');
+        if (typeof savedDeepThinking === 'boolean') setDeepThinking(savedDeepThinking);
+        if (typeof savedCollapsed === 'boolean') setIsHistoryCollapsed(savedCollapsed);
+
+        if (savedFilters && typeof savedFilters === 'object') {
           setAnalysisFilters({
             ...DEFAULT_ANALYSIS_FILTERS,
             ...savedFilters,
           });
         }
 
-        const existingHistory = await getAllHistoryFromDb();
-        const seededFlag = await getDbSetting<boolean>('seeded');
-
-        if (!cancelled) {
-          if (existingHistory.length > 0) {
-            setHistory(existingHistory);
-            const latest = existingHistory[existingHistory.length - 1];
-            setActiveEntry(latest.data);
-            setActiveKey(latest.tu);
-            setCustomStrokeText(null);
-          } else if (!seededFlag) {
-            await putManyHistoryItemsToDb(SEED_HISTORY);
-            await setDbSetting('seeded', true);
-            setHistory(SEED_HISTORY);
-          } else {
-            setHistory([]);
-            setActiveEntry(null);
-            setActiveKey(null);
-            setCustomStrokeText(null);
-          }
+        if (existingHistory.length > 0) {
+          setHistory(existingHistory);
+          const latest = existingHistory[existingHistory.length - 1];
+          setActiveEntry(latest.data);
+          setActiveKey(latest.tu);
+          setCustomStrokeText(null);
+        } else if (!seededFlag) {
+          await putManyHistoryItemsToDb(SEED_HISTORY);
+          await setDbSetting('seeded', true);
+          setHistory(SEED_HISTORY);
+        } else {
+          setHistory([]);
+          setActiveEntry(null);
+          setActiveKey(null);
+          setCustomStrokeText(null);
         }
       } catch {
         // Fallback to in-memory seed state if IndexedDB is unavailable
@@ -162,6 +182,22 @@ export function App() {
     });
   }, []);
 
+  const handleToggleHistoryCollapsed = useCallback(() => {
+    setIsHistoryCollapsed((prev) => {
+      const next = !prev;
+      void setDbSetting('history_collapsed', next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleDeepThinking = useCallback(() => {
+    setDeepThinking((prev) => {
+      const next = !prev;
+      void setDbSetting('deep_thinking', next);
+      return next;
+    });
+  }, []);
+
   const handleToggleFilter = useCallback((key: AnalysisFilterKey) => {
     setAnalysisFilters((prev) => {
       const next: AnalysisFilters = { ...prev, [key]: !prev[key] };
@@ -180,6 +216,8 @@ export function App() {
             giai_thich_n5: true,
             vi_du: true,
             luyen_viet: true,
+            muc_do_lich_su: true,
+            sac_thai: true,
           }
         : { ...DEFAULT_ANALYSIS_FILTERS };
     setAnalysisFilters(next);
@@ -191,7 +229,6 @@ export function App() {
       rawTerm: string,
       options?: {
         forceRefresh?: boolean;
-        domainOverride?: DictionaryDomain;
         filtersOverride?: AnalysisFilters;
       }
     ) => {
@@ -202,12 +239,12 @@ export function App() {
         return;
       }
 
-      const activeDomain = options?.domainOverride ?? domain;
       const activeFilters = options?.filtersOverride ?? analysisFilters;
 
       setActiveView('dictionary');
       setLastQuery(term);
       setError(null);
+      setLoadingSection(null);
 
       // Check IndexedDB-hydrated history cache unless forceRefresh or cached entry lacks newly enabled filters
       if (!options?.forceRefresh) {
@@ -241,8 +278,9 @@ export function App() {
       });
 
       try {
-        const entry = await analyzeJapaneseQuery(term, activeDomain, {
+        const entry = await analyzeJapaneseQuery(term, {
           filters: activeFilters,
+          deepThinking,
           signal: controller.signal,
           onUpdate: (update) => {
             if (controller.signal.aborted) return;
@@ -264,9 +302,16 @@ export function App() {
         setActiveKey(historyKey);
         setCustomStrokeText(null);
 
-        const savedRecord: HistoryItem = { tu: historyKey, data: entry, savedAt: Date.now() };
-        void putHistoryItemToDb(savedRecord);
         setHistory((prev) => {
+          const existing = prev.find((item) => item.tu === historyKey);
+          const savedRecord: HistoryItem = {
+            tu: historyKey,
+            data: entry,
+            savedAt: Date.now(),
+            ...(existing?.isFavorite ? { isFavorite: true } : {}),
+            ...(existing?.tag ? { tag: existing.tag } : {}),
+          };
+          void putHistoryItemToDb(savedRecord);
           const withoutDup = prev.filter((item) => item.tu !== historyKey);
           return [...withoutDup, savedRecord];
         });
@@ -291,7 +336,102 @@ export function App() {
         }
       }
     },
-    [domain, analysisFilters, history, showNotice]
+    [analysisFilters, deepThinking, history, showNotice]
+  );
+
+  // Instant 1-click single-section loader: fetches ONLY the requested missing section and merges into IndexedDB
+  const handleLoadAdditionalSection = useCallback(
+    async (sectionKey: AnalysisFilterKey) => {
+      if (!activeEntry || loadingSection !== null || isLoading) return;
+      const targetKey = activeKey || activeEntry.tu_tieng_nhat;
+
+      setLoadingSection(sectionKey);
+      try {
+        const updatedEntry = await fetchAdditionalSection(activeEntry, sectionKey);
+        setActiveEntry(updatedEntry);
+
+        setHistory((prev) =>
+          prev.map((item) => {
+            if (item.tu !== targetKey) return item;
+            const updatedRecord: HistoryItem = {
+              ...item,
+              data: updatedEntry,
+              savedAt: Date.now(),
+            };
+            void putHistoryItemToDb(updatedRecord);
+            return updatedRecord;
+          })
+        );
+      } catch (err) {
+        if (err instanceof MissingApiKeyError) {
+          setApiKeyModal({
+            open: true,
+            reason: 'Nhập Google AI API key cá nhân để tải thêm mục phân tích này.',
+          });
+          return;
+        }
+        showNotice(
+          err instanceof Error ? err.message : 'Không thể tải thêm mục phân tích này.'
+        );
+      } finally {
+        setLoadingSection(null);
+      }
+    },
+    [activeEntry, activeKey, isLoading, loadingSection, showNotice]
+  );
+
+  const handleToggleFavorite = useCallback((term: string) => {
+    setHistory((prev) =>
+      prev.map((item) => {
+        if (item.tu !== term) return item;
+        const updated: HistoryItem = { ...item, isFavorite: !item.isFavorite };
+        void putHistoryItemToDb(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleUpdateTag = useCallback((term: string, nextTag: string) => {
+    setHistory((prev) =>
+      prev.map((item) => {
+        if (item.tu !== term) return item;
+        const updated: HistoryItem = {
+          ...item,
+          tag: nextTag.trim() || undefined,
+        };
+        void putHistoryItemToDb(updated);
+        return updated;
+      })
+    );
+  }, []);
+
+  const handleSaveScenarioPhrase = useCallback(
+    (phrase: ScenarioPhrase) => {
+      const entry: DictionaryEntry = {
+        tu_tieng_nhat: phrase.japanese,
+        cach_doc: phrase.reading,
+        am_han_viet: 'Không có',
+        nghia_tieng_viet: phrase.vietnamese,
+        loai_dau_vao: 'sentence',
+        tu_loai: phrase.register,
+        ghi_chu_hoc_tap: phrase.note,
+        giai_thich: [],
+      };
+      const record: HistoryItem = {
+        tu: phrase.japanese,
+        data: entry,
+        savedAt: Date.now(),
+        isFavorite: true,
+        tag: phrase.category === 'office_it' ? 'Công sở' : phrase.category === 'xkld_life' ? 'XKLĐ' : 'Hội thoại',
+      };
+      void putHistoryItemToDb(record);
+      setHistory((prev) => {
+        const withoutDup = prev.filter((item) => item.tu !== phrase.japanese);
+        return [...withoutDup, record];
+      });
+      showNotice('Đã lưu mẫu câu vào sổ tay từ vựng.');
+    },
+    [showNotice]
   );
 
   const handleCancelSearch = useCallback(() => {
@@ -302,6 +442,7 @@ export function App() {
     abortControllerRef.current?.abort();
     setActiveView('dictionary');
     setError(null);
+    setLoadingSection(null);
     setQueryInput(item.tu);
     setLastQuery(item.tu);
     setActiveEntry(item.data);
@@ -332,6 +473,16 @@ export function App() {
     if (!target) return;
     executeSearch(target, { forceRefresh: true });
   }, [activeEntry, queryInput, lastQuery, executeSearch]);
+
+  const handleExportAnkiCsv = useCallback(() => {
+    try {
+      const csv = buildAnkiCsv(history);
+      downloadTextFile(csv, 'nihongo-jisho-anki.csv', 'text/csv;charset=utf-8');
+      showNotice(`Đã xuất ${history.length} từ sang tệp Anki CSV.`);
+    } catch {
+      showNotice('Không thể xuất tệp Anki CSV.');
+    }
+  }, [history, showNotice]);
 
   const handleExportHistory = useCallback(() => {
     try {
@@ -375,10 +526,11 @@ export function App() {
     [showNotice]
   );
 
-  // Power-user selection shortcuts (s, d, l, k) when not typing inside inputs or modals
+  const anyModalOpen =
+    Boolean(kanjiModalState) || isHandwritingOpen || isOcrOpen || isGuideOpen || apiKeyModal.open;
+
+  // Power-user selection shortcuts (s, d, l, k) + Shift+Enter refresh
   useEffect(() => {
-    const anyModalOpen =
-      Boolean(kanjiModalState) || isHandwritingOpen || isOcrOpen || isGuideOpen || apiKeyModal.open;
     if (activeView !== 'dictionary' || anyModalOpen) return;
 
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
@@ -422,20 +574,15 @@ export function App() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [
-    activeView,
-    kanjiModalState,
-    isHandwritingOpen,
-    isOcrOpen,
-    isGuideOpen,
-    apiKeyModal.open,
-    isLoading,
-    executeSearch,
-    handleRefreshCurrent,
-    showNotice,
-  ]);
+  }, [activeView, anyModalOpen, isLoading, executeSearch, handleRefreshCurrent, showNotice]);
 
-  // Combine sentence tokens and explanation vocab cleanly without duplicates for right-hand reference table
+  // Unique Kanji in the current entry for instant 0ms Hán-Việt breakdown panel
+  const activeKanjiChars = useMemo(
+    () => (activeEntry ? extractKanjiChars(activeEntry.tu_tieng_nhat) : []),
+    [activeEntry]
+  );
+
+  // Combine sentence tokens and explanation vocab cleanly without duplicates
   const relatedVocab = useMemo<RelatedVocabItem[]>(() => {
     if (!activeEntry) return [];
     const seen = new Set<string>();
@@ -481,8 +628,15 @@ export function App() {
     [executeSearch]
   );
 
+  const activeHistoryItem = useMemo(
+    () => (activeKey ? history.find((item) => item.tu === activeKey) : undefined),
+    [history, activeKey]
+  );
+
+  const savedWordSet = useMemo(() => new Set(history.map((h) => h.tu)), [history]);
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-[#FAF9F6] text-stone-900 transition-colors dark:bg-[#111110] dark:text-stone-100">
       <TopBar
         activeView={activeView}
         onSelectView={setActiveView}
@@ -492,12 +646,30 @@ export function App() {
         onToggleTheme={handleToggleTheme}
       />
 
+      {/* Contextual floating selection toolbar on Japanese text highlight */}
+      <SelectionPopover
+        enabled={activeView === 'dictionary' && !anyModalOpen}
+        onLookup={(text) => {
+          setQueryInput(text);
+          executeSearch(text);
+        }}
+        onShowStroke={(text) => {
+          setCustomStrokeText(text);
+          showNotice(`Đang hiển thị thứ tự nét cho "${text}".`);
+        }}
+        onSpeak={(text) => {
+          const ok = speakJapanese(text);
+          if (!ok) showNotice('Trình duyệt hiện tại không hỗ trợ phát âm tiếng Nhật.');
+        }}
+        onOpenKanji={(chars) => setKanjiModalState({ chars })}
+      />
+
       {/* Inline non-blocking toast notification */}
       {notice && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-40 max-w-sm rounded-lg border border-slate-200 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-slate-800"
+          className="fixed bottom-5 right-5 z-40 max-w-sm rounded-lg border border-stone-700 bg-stone-900 px-4 py-2.5 text-xs font-medium text-stone-100 shadow-lg dark:border-stone-700 dark:bg-stone-800"
         >
           {notice}
         </div>
@@ -510,135 +682,82 @@ export function App() {
             onBackToDictionary={() => setActiveView('dictionary')}
             onNotify={showNotice}
           />
+        ) : activeView === 'scenarios' ? (
+          <ScenariosView
+            onInspectPhrase={(phraseQuery) => {
+              setQueryInput(phraseQuery);
+              executeSearch(phraseQuery);
+            }}
+            onSavePhrase={handleSaveScenarioPhrase}
+            savedWords={savedWordSet}
+            onOpenApiKeyModal={() =>
+              setApiKeyModal({
+                open: true,
+                reason: 'Nhập Google AI API key cá nhân để luyện hội thoại nhập vai với AI.',
+              })
+            }
+          />
         ) : (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[280px_minmax(0,1fr)_370px] items-start">
-            {/* Left Column: Search History */}
+          <div
+            className={`grid grid-cols-1 gap-5 items-start transition-all ${
+              isHistoryCollapsed
+                ? 'lg:grid-cols-[48px_minmax(0,1fr)_360px]'
+                : 'lg:grid-cols-[264px_minmax(0,1fr)_360px]'
+            }`}
+          >
+            {/* Left Column: Collapsible Search History */}
             <div className="order-3 lg:order-1">
               <HistorySidebar
                 items={history}
                 activeTerm={activeKey}
+                isCollapsed={isHistoryCollapsed}
+                onToggleCollapse={handleToggleHistoryCollapsed}
                 onSelect={handleSelectHistory}
                 onDelete={handleDeleteHistory}
+                onToggleFavorite={handleToggleFavorite}
               />
             </div>
 
-            {/* Center Column: Unified Smart Search Bar + Study Guide Result */}
+            {/* Center Column: Unified Smart Search Box + Dictionary Study Card */}
             <div className="order-1 lg:order-2 space-y-5 min-w-0">
-              <section
-                aria-label="Thanh tìm kiếm từ điển"
-                className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
-              >
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    executeSearch(queryInput);
-                  }}
-                  className="space-y-3"
-                >
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <label htmlFor="dictionary-search-input" className="sr-only">
-                      Nhập từ, câu tiếng Nhật hoặc tiếng Việt
-                    </label>
-                    <input
-                      ref={inputRef}
-                      id="dictionary-search-input"
-                      type="text"
-                      value={queryInput}
-                      onChange={(e) => setQueryInput(e.target.value)}
-                      placeholder="Nhập từ, câu tiếng Nhật hoặc tiếng Việt — AI tự nhận diện..."
-                      disabled={isLoading}
-                      className="h-10 w-full shrink-0 sm:w-auto sm:min-w-0 sm:flex-1 rounded-lg border border-slate-200 bg-white px-3.5 font-jp text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-                    />
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setIsHandwritingOpen(true)}
-                        aria-label="Mở bảng vẽ chữ Kanji viết tay"
-                        title="Vẽ chữ viết tay"
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-indigo-400"
-                      >
-                        <PenTool className="h-4 w-4" aria-hidden="true" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setIsOcrOpen(true)}
-                        aria-label="Trích xuất chữ tiếng Nhật từ hình ảnh"
-                        title="Nhận dạng chữ từ ảnh (OCR)"
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-indigo-400"
-                      >
-                        <Camera className="h-4 w-4" aria-hidden="true" />
-                      </button>
-
-                      <button
-                        type="submit"
-                        disabled={isLoading}
-                        className="inline-flex h-10 flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-indigo-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0"
-                      >
-                        <Search className="h-4 w-4" aria-hidden="true" />
-                        <span>Tra cứu</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* User-controlled Analysis Filter Bar */}
-                  <AnalysisFilterBar
-                    filters={analysisFilters}
-                    disabled={isLoading}
-                    onToggleFilter={handleToggleFilter}
-                    onSelectPreset={handleSelectFilterPreset}
-                  />
-
-                  {/* Secondary toolbar: Domain preference & quick hint */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-                    <div
-                      role="group"
-                      aria-label="Ngữ cảnh giải thích"
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setDomain('general')}
-                        aria-pressed={domain === 'general'}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          domain === 'general'
-                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        Thông dụng
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDomain('it')}
-                        aria-pressed={domain === 'it'}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          domain === 'it'
-                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        Chuyên ngành IT
-                      </button>
-                    </div>
-
-                    <span className="hidden sm:inline text-xs text-slate-400 dark:text-slate-500">
-                      Bôi đen chữ Nhật rồi nhấn S (tra) · D (nét) · L (nghe) · K (Kanji)
-                    </span>
-                  </div>
-                </form>
-              </section>
+              <CommandSearchBox
+                queryInput={queryInput}
+                onQueryChange={setQueryInput}
+                onSubmitSearch={(term) => executeSearch(term)}
+                onCancelSearch={handleCancelSearch}
+                isLoading={isLoading}
+                deepThinking={deepThinking}
+                onToggleDeepThinking={handleToggleDeepThinking}
+                filters={analysisFilters}
+                onToggleFilter={handleToggleFilter}
+                onSelectFilterPreset={handleSelectFilterPreset}
+                history={history}
+                onSelectHistory={handleSelectHistory}
+                onOpenHandwriting={() => setIsHandwritingOpen(true)}
+                onOpenOcr={() => setIsOcrOpen(true)}
+                inputRef={inputRef}
+              />
 
               <DictionaryResultView
                 entry={activeEntry}
+                isFavorite={Boolean(activeHistoryItem?.isFavorite)}
+                tag={activeHistoryItem?.tag ?? ''}
                 isLoading={isLoading}
+                deepThinking={deepThinking}
                 thinkingProgress={thinkingProgress}
+                loadingSection={loadingSection}
                 error={error}
                 lastQuery={lastQuery}
                 onRetry={() => executeSearch(lastQuery || queryInput, { forceRefresh: true })}
                 onCancelSearch={handleCancelSearch}
                 onRefreshEntry={handleRefreshCurrent}
+                onToggleFavorite={
+                  activeKey ? () => handleToggleFavorite(activeKey) : undefined
+                }
+                onUpdateTag={
+                  activeKey ? (nextTag) => handleUpdateTag(activeKey, nextTag) : undefined
+                }
+                onLoadSection={handleLoadAdditionalSection}
                 onOpenKanjiModal={(chars, initialChar) => setKanjiModalState({ chars, initialChar })}
                 onLookupTerm={(term) => {
                   setQueryInput(term);
@@ -648,7 +767,7 @@ export function App() {
               />
             </div>
 
-            {/* Right Column: Focused Kanji Writing Practice + Related Vocabulary */}
+            {/* Right Column: Focused Kanji Writing Practice + Instant Hán-Việt Breakdown + Related Vocab */}
             <div className="order-2 lg:order-3 space-y-5 min-w-0">
               <WritingPracticePanel
                 entry={activeEntry}
@@ -657,27 +776,34 @@ export function App() {
                 onOpenKanjiModal={(chars, initialChar) => setKanjiModalState({ chars, initialChar })}
               />
 
-              <section
-                aria-label="Từ vựng liên quan"
-                className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-              >
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Từ vựng liên quan
-                  </h2>
-                  <span className="font-mono text-xs tabular-nums text-slate-400">
-                    {relatedVocab.length} mục
-                  </span>
-                </div>
+              <LocalKanjiBreakdownPanel
+                kanjiChars={activeKanjiChars}
+                onOpenKanjiModal={(chars, initialChar) => setKanjiModalState({ chars, initialChar })}
+              />
 
-                <RelatedVocabTable
-                  items={relatedVocab}
-                  onLookupWord={(word) => {
-                    setQueryInput(word);
-                    executeSearch(word);
-                  }}
-                />
-              </section>
+              {relatedVocab.length > 0 && (
+                <section
+                  aria-label="Từ vựng liên quan"
+                  className="rounded-xl border border-stone-200/90 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1A1918]"
+                >
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                      Từ vựng liên quan
+                    </h2>
+                    <span className="font-mono text-xs tabular-nums text-stone-400">
+                      {relatedVocab.length} mục
+                    </span>
+                  </div>
+
+                  <RelatedVocabTable
+                    items={relatedVocab}
+                    onLookupWord={(word) => {
+                      setQueryInput(word);
+                      executeSearch(word);
+                    }}
+                  />
+                </section>
+              )}
             </div>
           </div>
         )}
@@ -712,6 +838,7 @@ export function App() {
         <GuideModal
           historyCount={history.length}
           onExportHistory={handleExportHistory}
+          onExportAnkiCsv={handleExportAnkiCsv}
           onImportHistory={handleImportHistory}
           onClose={() => setIsGuideOpen(false)}
         />
@@ -721,7 +848,7 @@ export function App() {
         <ApiKeyModal
           reasonMessage={apiKeyModal.reason}
           onSaved={(hasKey) =>
-            showNotice(hasKey ? 'Đã lưu API key vào IndexedDB.' : 'Đã xóa API key khỏi trình duyệt.')
+            showNotice(hasKey ? 'Đã lưu cấu hình API & mô hình AI.' : 'Đã xóa API key khỏi trình duyệt.')
           }
           onClose={() => setApiKeyModal({ open: false, reason: null })}
         />

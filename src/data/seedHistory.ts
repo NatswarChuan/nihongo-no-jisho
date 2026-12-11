@@ -213,6 +213,8 @@ export const SEED_HISTORY: HistoryItem[] = [
   {
     tu: '食べる',
     savedAt: 1733800180000,
+    isFavorite: true,
+    tag: 'JLPT',
     data: {
       loai_dau_vao: 'word',
       tu_tieng_nhat: '食べる',
@@ -237,6 +239,49 @@ export const SEED_HISTORY: HistoryItem[] = [
         { ten_the: 'Thể bị động (受身形)', dang_chia: '食べられる', cach_doc: 'たべられる', y_nghia: 'Bị ăn mất' },
         { ten_the: 'Thể sai khiến (使役形)', dang_chia: '食べさせる', cach_doc: 'たべさせる', y_nghia: 'Cho ăn / bắt ăn' },
       ],
+      muc_do_lich_su: [
+        {
+          muc_do: 'Thân mật (タメ口)',
+          cau_tieng_nhat: 'もうお昼食べた？',
+          cach_doc: 'もう おひる たべた？',
+          tinh_huong: 'Nói với bạn bè, người thân hoặc đồng nghiệp thân thiết.',
+        },
+        {
+          muc_do: 'Lịch sự (丁寧語)',
+          cau_tieng_nhat: 'もう昼ご飯を食べましたか。',
+          cach_doc: 'もう ひるごはん を たべましたか。',
+          tinh_huong: 'Giao tiếp hằng ngày với đồng nghiệp, người mới quen hoặc tại công xưởng.',
+        },
+        {
+          muc_do: 'Kính ngữ (敬語)',
+          cau_tieng_nhat: 'もうお食事は召し上がりましたか。 / いただきます。',
+          cach_doc: 'もう おしょくじ は めしあがりましたか。 / いただきます。',
+          tinh_huong: 'Dùng 召し上がる (Tôn kính ngữ) cho sếp/khách hàng, và いただく (Khiêm nhường ngữ) cho bản thân.',
+        },
+      ],
+      sac_thai: {
+        dong_nghia: [
+          {
+            tu: '食事する',
+            cach_doc: 'しょくじする',
+            khac_biet: 'Trang trọng hơn 食べる, mang nghĩa "dùng bữa" (không nói cụ thể ăn món gì).',
+          },
+          {
+            tu: '食う',
+            cach_doc: 'くう',
+            khac_biet: 'Khẩu ngữ suồng sã (thường nam giới dùng với bạn thân), tuyệt đối tránh dùng với cấp trên.',
+          },
+        ],
+        trai_nghia: [
+          {
+            tu: '飲む',
+            cach_doc: 'のむ',
+            nghia: 'Uống (chất lỏng, súp loãng, thuốc)',
+          },
+        ],
+        luu_y_sai:
+          'Trong tiếng Nhật, thuốc (薬) dùng 飲む chứ không dùng 食べる; súp lỏng như 味噌汁 cũng thường đi với 飲む.',
+      },
       giai_thich: [
         {
           giai_thich_tieng_nhat: 'ご飯やおかずを口に入れて、かんで飲み込むことです。',

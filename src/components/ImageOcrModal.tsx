@@ -42,7 +42,6 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
     reader.readAsDataURL(file);
   };
 
-  // Support Ctrl+V image paste directly inside the modal
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
       const items = event.clipboardData?.items;
@@ -133,7 +132,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
       }
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
-        onRequireApiKey('Nhập Google AI API key của bạn để trích xuất chữ từ hình ảnh (OCR) bằng Gemma.');
+        onRequireApiKey('Nhập Google AI API key của bạn để trích xuất chữ từ hình ảnh (OCR).');
         return;
       }
       setError(err instanceof Error ? err.message : 'Lỗi khi nhận dạng văn bản từ ảnh.');
@@ -147,18 +146,18 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
       role="dialog"
       aria-modal="true"
       aria-labelledby="ocr-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-xl dark:border-stone-800 dark:bg-[#1A1918]">
+        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5 dark:border-stone-800">
           <div>
-            <h2 id="ocr-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h2 id="ocr-modal-title" className="text-base font-semibold text-stone-900 dark:text-stone-100">
               Trích xuất chữ tiếng Nhật từ ảnh (OCR)
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-stone-500 dark:text-stone-400">
               Tải ảnh lên hoặc dán trực tiếp (Ctrl+V), kéo chọn vùng chữ cần đọc rồi nhấn Nhận dạng.
             </p>
           </div>
@@ -166,7 +165,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
             type="button"
             onClick={onClose}
             aria-label="Đóng công cụ trích xuất chữ từ ảnh"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-100"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -174,12 +173,12 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {!imageSrc ? (
-            <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/70 px-6 py-12 text-center transition-colors hover:border-indigo-400 hover:bg-indigo-50/30 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-indigo-500">
-              <Upload className="h-7 w-7 text-slate-400" aria-hidden="true" />
-              <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-stone-200 bg-[#FAF9F6] px-6 py-12 text-center transition-colors hover:border-[#C83E2B]/50 hover:bg-[#C83E2B]/[0.03] dark:border-stone-700 dark:bg-[#141413] dark:hover:border-[#E05A47]/60">
+              <Upload className="h-7 w-7 text-stone-400" aria-hidden="true" />
+              <span className="text-sm font-medium text-stone-700 dark:text-stone-200">
                 Chọn hình ảnh từ máy tính hoặc dán ảnh (Ctrl + V)
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-xs text-stone-500 dark:text-stone-400">
                 Hỗ trợ PNG, JPG, WebP — nhận dạng tốt cả chữ ngang và chữ dọc
               </span>
               <input
@@ -194,12 +193,12 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
             </label>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
                 <span className="inline-flex items-center gap-1.5">
                   <Crop className="h-3.5 w-3.5" aria-hidden="true" />
                   {cropRect ? 'Đã khoanh vùng cắt ảnh' : 'Kéo chuột trên ảnh để khoanh vùng (hoặc quét toàn bộ)'}
                 </span>
-                <label className="cursor-pointer font-medium text-indigo-700 hover:underline dark:text-indigo-400">
+                <label className="cursor-pointer font-medium text-[#C83E2B] hover:underline dark:text-[#E05A47]">
                   Đổi ảnh khác
                   <input
                     type="file"
@@ -218,7 +217,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
-                className="relative mx-auto w-fit max-w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-950/5 select-none touch-none cursor-crosshair dark:border-slate-700"
+                className="relative mx-auto w-fit max-w-full overflow-hidden rounded-lg border border-stone-200 bg-stone-950/5 select-none touch-none cursor-crosshair dark:border-stone-700"
               >
                 <img
                   ref={imageRef}
@@ -235,7 +234,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
                       width: cropRect.width,
                       height: cropRect.height,
                     }}
-                    className="pointer-events-none absolute border-2 border-indigo-600 bg-indigo-500/15"
+                    className="pointer-events-none absolute border-2 border-[#C83E2B] bg-[#C83E2B]/15"
                   />
                 )}
               </div>
@@ -245,7 +244,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
                   <button
                     type="button"
                     onClick={() => setCropRect(null)}
-                    className="text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                    className="text-xs font-medium text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200"
                   >
                     Bỏ vùng chọn (quét toàn ảnh)
                   </button>
@@ -257,7 +256,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
                   type="button"
                   onClick={handleRecognize}
                   disabled={isScanning}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-700 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-800 disabled:opacity-40 dark:bg-indigo-600 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#C83E2B] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#A93120] disabled:opacity-40 dark:bg-[#E05A47] dark:hover:bg-[#CE4A38] whitespace-nowrap shrink-0"
                 >
                   <ScanText className="h-4 w-4" aria-hidden="true" />
                   {isScanning ? 'Đang trích xuất...' : 'Nhận dạng chữ'}
@@ -267,14 +266,14 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
           )}
 
           {error && (
-            <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+            <p role="alert" className="text-xs text-[#C83E2B] dark:text-[#F4897B]">
               {error}
             </p>
           )}
 
           {extractedText && (
-            <div className="space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-              <label htmlFor="ocr-result-input" className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+            <div className="space-y-2 border-t border-stone-100 pt-4 dark:border-stone-800">
+              <label htmlFor="ocr-result-input" className="block text-xs font-medium text-stone-600 dark:text-stone-300">
                 Văn bản đã nhận dạng (có thể chỉnh sửa trước khi tra cứu)
               </label>
               <input
@@ -282,7 +281,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
                 type="text"
                 value={extractedText}
                 onChange={(e) => setExtractedText(e.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 font-jp text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="h-10 w-full rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 font-jp text-sm text-stone-900 focus:border-[#C83E2B] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#C83E2B] dark:border-stone-700 dark:bg-[#141413] dark:text-stone-100"
               />
               <div className="flex justify-end">
                 <button
@@ -291,7 +290,7 @@ export function ImageOcrModal({ onApplyText, onRequireApiKey, onClose }: ImageOc
                     onApplyText(extractedText.trim());
                     onClose();
                   }}
-                  className="inline-flex h-9 items-center rounded-lg bg-indigo-700 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 items-center rounded-lg bg-[#C83E2B] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#A93120] dark:bg-[#E05A47] dark:hover:bg-[#CE4A38] whitespace-nowrap shrink-0"
                 >
                   Dùng văn bản này
                 </button>

@@ -1,10 +1,14 @@
 import type {
+  AntonymItem,
   DictionaryEntry,
   ExampleSentence,
   HistoryItem,
+  NuanceAnalysis,
   ParsedKanjiSvg,
+  RegisterComparisonItem,
   StrokeNumberData,
   StrokePathData,
+  SynonymItem,
   WritingPracticeItem,
 } from '../types/dictionary';
 
@@ -147,6 +151,8 @@ export function mergeHistoryEntries(existing: HistoryItem[], importedRaw: unknow
         tu: item.tu.trim(),
         data: item.data,
         savedAt: typeof item.savedAt === 'number' ? item.savedAt : Date.now(),
+        ...(typeof item.isFavorite === 'boolean' ? { isFavorite: item.isFavorite } : {}),
+        ...(typeof item.tag === 'string' && item.tag.trim() ? { tag: item.tag.trim() } : {}),
       });
     }
   }
@@ -329,6 +335,58 @@ export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery
     }
   }
 
+  const registers: RegisterComparisonItem[] = Array.isArray(raw.muc_do_lich_su)
+    ? raw.muc_do_lich_su
+        .filter(
+          (item) =>
+            item &&
+            typeof item.muc_do === 'string' &&
+            typeof item.cau_tieng_nhat === 'string'
+        )
+        .map((item) => ({
+          muc_do: item.muc_do.trim(),
+          cau_tieng_nhat: item.cau_tieng_nhat.trim(),
+          cach_doc: typeof item.cach_doc === 'string' ? item.cach_doc.trim() : '',
+          tinh_huong: typeof item.tinh_huong === 'string' ? item.tinh_huong.trim() : '',
+        }))
+        .filter((item) => item.muc_do.length > 0 && item.cau_tieng_nhat.length > 0)
+    : [];
+
+  let nuance: NuanceAnalysis | undefined;
+  if (raw.sac_thai && typeof raw.sac_thai === 'object') {
+    const dongNghia: SynonymItem[] = Array.isArray(raw.sac_thai.dong_nghia)
+      ? raw.sac_thai.dong_nghia
+          .filter((item) => item && typeof item.tu === 'string')
+          .map((item) => ({
+            tu: item.tu.trim(),
+            cach_doc: typeof item.cach_doc === 'string' ? item.cach_doc.trim() : '',
+            khac_biet: typeof item.khac_biet === 'string' ? item.khac_biet.trim() : '',
+          }))
+          .filter((item) => item.tu.length > 0)
+      : [];
+    const traiNghia: AntonymItem[] = Array.isArray(raw.sac_thai.trai_nghia)
+      ? raw.sac_thai.trai_nghia
+          .filter((item) => item && typeof item.tu === 'string')
+          .map((item) => ({
+            tu: item.tu.trim(),
+            cach_doc: typeof item.cach_doc === 'string' ? item.cach_doc.trim() : '',
+            nghia: typeof item.nghia === 'string' ? item.nghia.trim() : '',
+          }))
+          .filter((item) => item.tu.length > 0)
+      : [];
+    const luuYSai =
+      typeof raw.sac_thai.luu_y_sai === 'string' && raw.sac_thai.luu_y_sai.trim()
+        ? raw.sac_thai.luu_y_sai.trim()
+        : undefined;
+    if (dongNghia.length > 0 || traiNghia.length > 0 || luuYSai) {
+      nuance = {
+        ...(dongNghia.length > 0 ? { dong_nghia: dongNghia } : {}),
+        ...(traiNghia.length > 0 ? { trai_nghia: traiNghia } : {}),
+        ...(luuYSai ? { luu_y_sai: luuYSai } : {}),
+      };
+    }
+  }
+
   return {
     tu_tieng_nhat: raw.tu_tieng_nhat?.trim() || fallbackQuery.trim(),
     cach_doc: raw.cach_doc?.trim() || '',
@@ -345,6 +403,8 @@ export function normalizeStudyEntry(raw: Partial<DictionaryEntry>, fallbackQuery
     tach_tu_vung: tokens.length > 0 ? tokens : undefined,
     ngu_phap: grammarPoints.length > 0 ? grammarPoints : undefined,
     cum_tu_luyen_viet: writingItems.length > 0 ? writingItems : undefined,
+    muc_do_lich_su: registers.length > 0 ? registers : undefined,
+    sac_thai: nuance,
     giai_thich: Array.isArray(raw.giai_thich)
       ? raw.giai_thich.map((item) => ({
           giai_thich_tieng_nhat: item.giai_thich_tieng_nhat ?? '',
@@ -388,6 +448,10 @@ export function entrySatisfiesFilters(
         return normalizeExamples(entry.vi_du).length > 0;
       case 'luyen_viet':
         return Boolean(entry.cum_tu_luyen_viet && entry.cum_tu_luyen_viet.length > 0);
+      case 'muc_do_lich_su':
+        return Boolean(entry.muc_do_lich_su && entry.muc_do_lich_su.length > 0);
+      case 'sac_thai':
+        return Boolean(entry.sac_thai);
       default:
         return true;
     }

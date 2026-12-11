@@ -28,12 +28,12 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#faf9f6';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Subtle calligraphy guide crosshairs
     ctx.save();
-    ctx.strokeStyle = '#e2e8f0';
+    ctx.strokeStyle = '#e7e5e4';
     ctx.lineWidth = 1;
     ctx.setLineDash([5, 5]);
     ctx.beginPath();
@@ -44,8 +44,8 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
     ctx.stroke();
     ctx.restore();
 
-    // Ink strokes
-    ctx.strokeStyle = '#0f172a';
+    // Sumi ink strokes
+    ctx.strokeStyle = '#1c1917';
     ctx.lineWidth = 7;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -152,7 +152,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
       }
     } catch (err) {
       if (err instanceof MissingApiKeyError) {
-        onRequireApiKey('Nhập Google AI API key của bạn để sử dụng nhận dạng chữ viết tay bằng Gemma.');
+        onRequireApiKey('Nhập Google AI API key của bạn để sử dụng nhận dạng chữ viết tay.');
         return;
       }
       setError(err instanceof Error ? err.message : 'Lỗi khi nhận dạng chữ viết tay.');
@@ -171,18 +171,18 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
       role="dialog"
       aria-modal="true"
       aria-labelledby="handwriting-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
+      <div className="w-full max-w-md overflow-hidden rounded-xl border border-stone-200 bg-white shadow-xl dark:border-stone-800 dark:bg-[#1A1918]">
+        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5 dark:border-stone-800">
           <div>
-            <h2 id="handwriting-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h2 id="handwriting-modal-title" className="text-base font-semibold text-stone-900 dark:text-stone-100">
               Vẽ chữ Kanji / Kana
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-stone-500 dark:text-stone-400">
               Vẽ chữ vào ô bên dưới rồi nhấn Nhận dạng để chèn vào ô tìm kiếm.
             </p>
           </div>
@@ -190,7 +190,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
             type="button"
             onClick={onClose}
             aria-label="Đóng bảng vẽ chữ viết tay"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-100"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -198,7 +198,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
 
         <div className="p-5 space-y-4">
           {/* Drawing surface */}
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700">
+          <div className="overflow-hidden rounded-lg border border-stone-200 bg-[#FAF9F6] dark:border-stone-700">
             <canvas
               ref={canvasRef}
               width={360}
@@ -219,7 +219,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
                 type="button"
                 onClick={handleUndo}
                 disabled={strokeCount === 0}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-50 disabled:opacity-40 dark:border-stone-700 dark:bg-[#141413] dark:text-stone-200 dark:hover:bg-stone-800 whitespace-nowrap shrink-0"
               >
                 <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
                 Xóa nét
@@ -228,7 +228,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
                 type="button"
                 onClick={handleClear}
                 disabled={strokeCount === 0 && candidates.length === 0}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-50 disabled:opacity-40 dark:border-stone-700 dark:bg-[#141413] dark:text-stone-200 dark:hover:bg-stone-800 whitespace-nowrap shrink-0"
               >
                 <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
                 Xóa hết
@@ -239,7 +239,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
               type="button"
               onClick={handleRecognize}
               disabled={isRecognizing || strokeCount === 0}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-700 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-800 disabled:opacity-40 dark:bg-indigo-600 dark:hover:bg-indigo-500 whitespace-nowrap shrink-0"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#C83E2B] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#A93120] disabled:opacity-40 dark:bg-[#E05A47] dark:hover:bg-[#CE4A38] whitespace-nowrap shrink-0"
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               {isRecognizing ? 'Đang nhận dạng...' : 'Nhận dạng'}
@@ -247,20 +247,20 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
           </div>
 
           {error && (
-            <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+            <p role="alert" className="text-xs text-[#C83E2B] dark:text-[#F4897B]">
               {error}
             </p>
           )}
 
           {/* Recognized candidates */}
-          <div className="border-t border-slate-100 pt-3.5 dark:border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <div className="border-t border-stone-100 pt-3.5 dark:border-stone-800">
+            <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
               <span>Kết quả gợi ý (nhấn để chèn)</span>
               <span className="font-mono tabular-nums">{strokeCount} nét</span>
             </div>
 
             {candidates.length === 0 ? (
-              <p className="mt-2.5 text-xs text-slate-400 dark:text-slate-500">
+              <p className="mt-2.5 text-xs text-stone-400 dark:text-stone-500">
                 Các chữ tiếng Nhật tương ứng sẽ hiển thị tại đây sau khi nhấn Nhận dạng.
               </p>
             ) : (
@@ -270,7 +270,7 @@ export function HandwritingModal({ onInsertChar, onRequireApiKey, onClose }: Han
                     key={`${char}-${idx}`}
                     type="button"
                     onClick={() => handlePickCandidate(char)}
-                    className="flex h-12 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 font-jp text-2xl font-medium text-slate-900 transition-colors hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-indigo-400 dark:hover:bg-indigo-950/60"
+                    className="flex h-12 items-center justify-center rounded-lg border border-stone-200 bg-[#FAF9F6] font-jp text-2xl font-medium text-stone-900 transition-colors hover:border-[#C83E2B] hover:bg-[#C83E2B]/[0.06] hover:text-[#A93120] dark:border-stone-700 dark:bg-[#141413] dark:text-stone-100 dark:hover:border-[#E05A47] dark:hover:bg-[#E05A47]/15"
                   >
                     {char}
                   </button>

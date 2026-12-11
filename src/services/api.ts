@@ -11,10 +11,12 @@ import {
 } from '@google/genai';
 import {
   DEFAULT_ANALYSIS_FILTERS,
+  type AnalysisFilterKey,
   type AnalysisFilters,
-  type DictionaryDomain,
   type DictionaryEntry,
   type KanjiDetail,
+  type RoleplayScenario,
+  type RoleplayTurn,
 } from '../types/dictionary';
 import { extractJsonFromModelText, normalizeStudyEntry } from '../utils/japanese';
 import {
@@ -22,17 +24,26 @@ import {
   extractPartsFromStreamChunk,
   type ThinkingPhase,
 } from '../utils/thinkingStream';
-import { FIXED_GEMMA_MODEL, getStoredApiKey } from './apiKeyStorage';
+import {
+  AI_MODEL_OPTIONS,
+  getStoredApiKey,
+  getStoredModel,
+} from './apiKeyStorage';
 import {
   HANDWRITING_SCHEMA,
   OCR_SCHEMA,
+  OPTIONAL_SECTION_SCHEMAS,
+  ROLEPLAY_TURN_SCHEMA,
   buildCompactJsonTemplate,
+  buildRoleplaySystemInstruction,
+  buildSingleSectionPrompt,
+  buildSingleSectionSchema,
   buildStudyEntrySchema,
   buildStudySystemInstruction,
+  buildThinkingConfigForModel,
   getEnabledFilterKeys,
   parseDataUrl,
   selectGemmaMaxOutputTokens,
-  selectGemmaThinkingLevel,
 } from './genaiSchemas';
 import { getCachedSvgFromDb, setCachedSvgInDb } from './indexedDb';
 
@@ -45,13 +56,14 @@ export interface AnalysisStreamUpdate {
 
 export interface AnalyzeJapaneseOptions {
   filters?: AnalysisFilters;
+  deepThinking?: boolean;
   onUpdate?: (update: AnalysisStreamUpdate) => void;
   signal?: AbortSignal;
 }
 
 export class MissingApiKeyError extends Error {
   constructor() {
-    super('Bạn chưa nhập API key. Vui lòng thêm Google AI API key cá nhân để sử dụng mô hình Gemma.');
+    super('Bạn chưa nhập API key. Vui lòng thêm Google AI API key cá nhân trong mục API Key.');
     this.name = 'MissingApiKeyError';
   }
 }
@@ -76,26 +88,28 @@ interface ModelCapabilityState {
   avoidThinkingConfig?: boolean;
 }
 
-const GEMMA_FAILOVER_POOL = ['gemma-4-26b-a4b-it', 'gemma-4-31b-it'] as const;
+const MODEL_FAILOVER_POOL = AI_MODEL_OPTIONS.map((m) => m.id);
 const MAX_STREAM_ANSWER_CHARS = 24_000;
 const MAX_STREAM_THOUGHT_CHARS = 16_000;
-const STREAM_CHUNK_TIMEOUT_MS = 35_000;
+const STREAM_CHUNK_TIMEOUT_MS = 25_000;
 
-let resolvedGemmaModel: string = FIXED_GEMMA_MODEL;
 let cachedClient: { apiKey: string; ai: GoogleGenAI } | null = null;
 const modelCapabilities = new Map<string, ModelCapabilityState>();
 
 function getModelCapability(modelName: string): ModelCapabilityState {
   let state = modelCapabilities.get(modelName);
   if (!state) {
-    state = {};
+    // Proactively avoid strict responseSchema grammar-lock on Gemma 4 MoE to prevent slow TTFT & repetition collapse
+    state = modelName.toLowerCase().startsWith('gemma-4')
+      ? { avoidStrictSchema: true }
+      : {};
     modelCapabilities.set(modelName, state);
   }
   return state;
 }
 
 async function getAiClient(): Promise<{ ai: GoogleGenAI; model: string }> {
-  const apiKey = await getStoredApiKey();
+  const [apiKey, model] = await Promise.all([getStoredApiKey(), getStoredModel()]);
   if (!apiKey) {
     throw new MissingApiKeyError();
   }
@@ -107,7 +121,7 @@ async function getAiClient(): Promise<{ ai: GoogleGenAI; model: string }> {
     };
   }
 
-  return { ai: cachedClient.ai, model: resolvedGemmaModel };
+  return { ai: cachedClient.ai, model };
 }
 
 function getErrorStatus(error: unknown): number | undefined {
@@ -142,7 +156,8 @@ function isUnsupportedConfigError(error: unknown): boolean {
       msg.includes('developer instruction') ||
       msg.includes('system instruction') ||
       msg.includes('thinking') ||
-      msg.includes('include_thoughts'))
+      msg.includes('include_thoughts') ||
+      msg.includes('budget'))
   );
 }
 
@@ -163,151 +178,16 @@ function isNonRetryableError(error: unknown): boolean {
   );
 }
 
-function isOverloadError(error: unknown): boolean {
+function isFailoverEligibleError(error: unknown): boolean {
   const status = getErrorStatus(error);
-  if (status === 500 || status === 503) return true;
+  if (status === 429 || status === 500 || status === 503) return true;
   const lower = getErrorMessage(error).toLowerCase();
   return (
     lower.includes('unavailable') ||
     lower.includes('high demand') ||
-    lower.includes('overloaded')
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted')
   );
-}
-
-async function resolveAvailableGemmaModels(ai: GoogleGenAI): Promise<string[]> {
-  try {
-    const pager = await ai.models.list({ config: { pageSize: 100 } });
-    const candidates: string[] = [];
-    for await (const modelInfo of pager) {
-      const name = (modelInfo.name ?? '').replace(/^models\//, '');
-      const actions = modelInfo.supportedActions ?? [];
-      const supportsGenerate =
-        actions.length === 0 || actions.includes('generateContent');
-      if (name.toLowerCase().includes('gemma') && supportsGenerate) {
-        candidates.push(name);
-      }
-    }
-    if (candidates.length === 0) return [];
-
-    const preferredOrder = [
-      'gemma-4-26b-a4b-it',
-      'gemma-4-31b-it',
-      'gemma-3-27b-it',
-      'gemma-3-12b-it',
-    ];
-    const ordered: string[] = [];
-    for (const preferred of preferredOrder) {
-      if (candidates.includes(preferred)) ordered.push(preferred);
-    }
-    for (const candidate of candidates) {
-      if (!ordered.includes(candidate)) ordered.push(candidate);
-    }
-    return ordered;
-  } catch {
-    return [];
-  }
-}
-
-interface GemmaCallOptions {
-  contents: ContentListUnion;
-  config?: GenerateContentConfig;
-  plainFallbackContents?: ContentListUnion;
-}
-
-async function generateWithGemma(
-  ai: GoogleGenAI,
-  initialModel: string,
-  options: GemmaCallOptions
-): Promise<GenerateContentResponse> {
-  const modelQueue: string[] = [
-    initialModel,
-    ...GEMMA_FAILOVER_POOL.filter((m) => m !== initialModel),
-  ];
-
-  let discoveredExtra = false;
-  let lastError: unknown;
-  const retryDelaysMs = [0, 1200];
-
-  for (let round = 0; round < retryDelaysMs.length; round += 1) {
-    if (retryDelaysMs[round] > 0) {
-      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[round]));
-    }
-
-    let encounteredOverload = false;
-
-    for (let i = 0; i < modelQueue.length; i += 1) {
-      const targetModel = modelQueue[i];
-      try {
-        const response: GenerateContentResponse = await ai.models.generateContent({
-          model: targetModel,
-          contents: options.contents,
-          config: options.config,
-        });
-        resolvedGemmaModel = targetModel;
-        return response;
-      } catch (error) {
-        lastError = error;
-
-        if (isUnsupportedConfigError(error) && options.plainFallbackContents) {
-          try {
-            const fallbackResponse: GenerateContentResponse =
-              await ai.models.generateContent({
-                model: targetModel,
-                contents: options.plainFallbackContents,
-                config: options.config?.maxOutputTokens
-                  ? { maxOutputTokens: options.config.maxOutputTokens }
-                  : undefined,
-              });
-            resolvedGemmaModel = targetModel;
-            return fallbackResponse;
-          } catch (fallbackError) {
-            lastError = fallbackError;
-            if (isNonRetryableError(fallbackError)) {
-              throw formatAiError(fallbackError);
-            }
-            if (isOverloadError(fallbackError)) {
-              encounteredOverload = true;
-              continue;
-            }
-            if (isNotFoundError(fallbackError)) {
-              continue;
-            }
-            break;
-          }
-        }
-
-        if (isNonRetryableError(error)) {
-          throw formatAiError(error);
-        }
-
-        if (isNotFoundError(error)) {
-          if (!discoveredExtra) {
-            discoveredExtra = true;
-            const discovered = await resolveAvailableGemmaModels(ai);
-            for (const d of discovered) {
-              if (!modelQueue.includes(d)) {
-                modelQueue.push(d);
-              }
-            }
-          }
-          continue;
-        }
-
-        if (isOverloadError(error)) {
-          encounteredOverload = true;
-          continue;
-        }
-
-        break;
-      }
-    }
-
-    if (!encounteredOverload) {
-      break;
-    }
-  }
-
-  throw formatAiError(lastError);
 }
 
 function formatAiError(error: unknown): Error {
@@ -318,35 +198,29 @@ function formatAiError(error: unknown): Error {
 
   if (raw.includes('PROXY_GENERATION_DISABLED')) {
     return new Error(
-      'Môi trường xem trước AI Studio Preview đang chặn gọi generateContent trực tiếp từ trình duyệt (PROXY_GENERATION_DISABLED). Khi build/deploy lên GitHub Pages hoặc chạy độc lập bên ngoài, trình duyệt sẽ gọi trực tiếp Google AI bằng API key cá nhân của bạn.'
+      'Môi trường AI Studio Preview chặn gọi trực tiếp từ trình duyệt (PROXY_GENERATION_DISABLED). Khi chạy độc lập hoặc trên GitHub Pages, ứng dụng sẽ gọi trực tiếp bằng API key của bạn.'
     );
   }
   if (status === 401 || raw.includes('API_KEY_INVALID') || lower.includes('api key not valid')) {
-    return new Error('API key không hợp lệ. Vui lòng kiểm tra lại API key trong mục Cài đặt API Key.');
+    return new Error('API key không hợp lệ. Vui lòng kiểm tra lại trong mục API Key.');
   }
   if (status === 402 || raw.includes('402') || lower.includes('payment required')) {
     return new Error(
-      'API key trả về lỗi 402 (Payment Required). Hãy dùng API key thuộc project Free Tier hoặc nạp thêm credit Prepay trong Google AI Studio.'
+      'API key trả về lỗi 402 (Payment Required). Hãy dùng API key thuộc project Free Tier trong Google AI Studio.'
     );
   }
   if (status === 403 || raw.includes('PERMISSION_DENIED')) {
-    return new Error('API key không có quyền truy cập mô hình Gemma này. Hãy kiểm tra lại trong Google AI Studio.');
+    return new Error('API key không có quyền truy cập mô hình này. Hãy kiểm tra lại hoặc đổi mô hình trong mục API Key.');
   }
   if (status === 429 || raw.includes('RESOURCE_EXHAUSTED')) {
-    return new Error('API key đã chạm giới hạn lượt gọi. Vui lòng đợi vài giây rồi thử lại.');
+    return new Error('API key đã chạm giới hạn lượt gọi. Bạn có thể đợi vài giây hoặc đổi sang mô hình Gemma 4 trong mục API Key.');
   }
   if (status === 503 || raw.includes('UNAVAILABLE') || lower.includes('high demand')) {
     return new Error(
-      'Máy chủ Gemma của Google đang quá tải tạm thời (503). Ứng dụng đã thử tự chuyển dự phòng nhưng vẫn quá tải — vui lòng bấm Thử lại sau vài giây.'
+      'Máy chủ Google AI đang quá tải tạm thời (503). Vui lòng bấm Thử lại hoặc chuyển sang Gemini 2.5 Flash trong mục API Key.'
     );
   }
-  return new Error(raw || 'Đã xảy ra lỗi khi gọi mô hình Gemma.');
-}
-
-interface GemmaStreamCallOptions extends GemmaCallOptions {
-  jsonModeFallbackContents?: ContentListUnion;
-  onUpdate?: (update: AnalysisStreamUpdate) => void;
-  signal?: AbortSignal;
+  return new Error(raw || 'Đã xảy ra lỗi khi gọi Google AI.');
 }
 
 function createAbortError(): Error {
@@ -371,9 +245,19 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function buildEffectiveStreamPayload(
+interface ModelCallOptions {
+  contents: ContentListUnion;
+  jsonModeFallbackContents?: ContentListUnion;
+  plainFallbackContents?: ContentListUnion;
+  config?: GenerateContentConfig;
+  deepThinking?: boolean;
+  onUpdate?: (update: AnalysisStreamUpdate) => void;
+  signal?: AbortSignal;
+}
+
+function buildEffectivePayload(
   targetModel: string,
-  options: GemmaStreamCallOptions,
+  options: ModelCallOptions,
   forceUnconstrainedJson = false
 ): { contents: ContentListUnion; config: GenerateContentConfig | undefined } {
   const cap = getModelCapability(targetModel);
@@ -383,11 +267,20 @@ function buildEffectiveStreamPayload(
     return { contents: options.contents, config: undefined };
   }
 
+  // Always construct model-appropriate thinkingConfig (Gemini 2.5 budget vs Gemma 4 MINIMAL/HIGH)
   if (cap.avoidThinkingConfig) {
     delete baseConfig.thinkingConfig;
-  } else if (cap.avoidIncludeThoughts && baseConfig.thinkingConfig) {
-    const { includeThoughts: _dropped, ...restThinking } = baseConfig.thinkingConfig;
-    baseConfig.thinkingConfig = restThinking;
+  } else {
+    const modelThinking = buildThinkingConfigForModel(
+      targetModel,
+      Boolean(options.deepThinking)
+    );
+    if (cap.avoidIncludeThoughts && 'includeThoughts' in modelThinking) {
+      const { includeThoughts: _dropped, ...rest } = modelThinking;
+      baseConfig.thinkingConfig = rest;
+    } else {
+      baseConfig.thinkingConfig = modelThinking;
+    }
   }
 
   if (forceUnconstrainedJson || cap.avoidStrictSchema) {
@@ -401,6 +294,74 @@ function buildEffectiveStreamPayload(
   return { contents: options.contents, config: baseConfig };
 }
 
+async function generateWithFailover(
+  ai: GoogleGenAI,
+  initialModel: string,
+  options: ModelCallOptions
+): Promise<GenerateContentResponse> {
+  const modelQueue: string[] = [
+    initialModel,
+    ...MODEL_FAILOVER_POOL.filter((m) => m !== initialModel),
+  ];
+
+  let lastError: unknown;
+
+  for (let i = 0; i < modelQueue.length; i += 1) {
+    const targetModel = modelQueue[i];
+    const cap = getModelCapability(targetModel);
+
+    try {
+      const effective = buildEffectivePayload(targetModel, options, false);
+      return await ai.models.generateContent({
+        model: targetModel,
+        contents: effective.contents,
+        config: effective.config,
+      });
+    } catch (error) {
+      lastError = error;
+
+      if (isUnsupportedConfigError(error)) {
+        const msgLower = getErrorMessage(error).toLowerCase();
+        if (msgLower.includes('thinking') || msgLower.includes('budget')) {
+          cap.avoidThinkingConfig = true;
+        } else if (msgLower.includes('response_schema') || msgLower.includes('json mode')) {
+          cap.avoidStrictSchema = true;
+        }
+
+        try {
+          const fallbackContents = options.plainFallbackContents ?? options.contents;
+          return await ai.models.generateContent({
+            model: targetModel,
+            contents: fallbackContents,
+            config: options.config?.maxOutputTokens
+              ? { maxOutputTokens: options.config.maxOutputTokens }
+              : undefined,
+          });
+        } catch (fallbackErr) {
+          lastError = fallbackErr;
+          if (isNonRetryableError(fallbackErr)) throw formatAiError(fallbackErr);
+          if (isFailoverEligibleError(fallbackErr) || isNotFoundError(fallbackErr)) {
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (isNonRetryableError(error)) {
+        throw formatAiError(error);
+      }
+
+      if (isFailoverEligibleError(error) || isNotFoundError(error)) {
+        continue;
+      }
+
+      break;
+    }
+  }
+
+  throw formatAiError(lastError);
+}
+
 async function consumeStreamResponse(
   ai: GoogleGenAI,
   targetModel: string,
@@ -411,7 +372,6 @@ async function consumeStreamResponse(
 ): Promise<{ thoughtText: string; answerBuffer: string }> {
   if (signal?.aborted) throw createAbortError();
 
-  // Child controller lets us immediately terminate the underlying SSE fetch on repetition loop or stall
   const attemptController = new AbortController();
   let abortedByLoop: RepetitionLoopError | null = null;
   let abortedByStall = false;
@@ -519,20 +479,18 @@ async function consumeStreamResponse(
   }
 }
 
-async function generateStreamWithGemma(
+async function generateStreamWithFailover(
   ai: GoogleGenAI,
   initialModel: string,
-  options: GemmaStreamCallOptions
-): Promise<{ thoughtText: string; answerBuffer: string }> {
+  options: ModelCallOptions
+): Promise<{ thoughtText: string; answerBuffer: string; usedModel: string }> {
   const modelQueue: string[] = [
     initialModel,
-    ...GEMMA_FAILOVER_POOL.filter((m) => m !== initialModel),
+    ...MODEL_FAILOVER_POOL.filter((m) => m !== initialModel),
   ];
 
-  let discoveredExtra = false;
   let lastError: unknown;
-  // At most 2 rounds for transient 503 overloads (never retry 400 config errors across rounds)
-  const retryDelaysMs = [0, 1200];
+  const retryDelaysMs = [0, 900];
 
   for (let round = 0; round < retryDelaysMs.length; round += 1) {
     if (retryDelaysMs[round] > 0) {
@@ -545,7 +503,7 @@ async function generateStreamWithGemma(
       await sleepWithAbort(retryDelaysMs[round], options.signal);
     }
 
-    let encounteredOverload = false;
+    let encounteredTransient = false;
 
     for (let i = 0; i < modelQueue.length; i += 1) {
       if (options.signal?.aborted) throw createAbortError();
@@ -553,7 +511,7 @@ async function generateStreamWithGemma(
       const cap = getModelCapability(targetModel);
 
       try {
-        const effective = buildEffectiveStreamPayload(targetModel, options, false);
+        const effective = buildEffectivePayload(targetModel, options, false);
         const result = await consumeStreamResponse(
           ai,
           targetModel,
@@ -562,15 +520,13 @@ async function generateStreamWithGemma(
           options.onUpdate,
           options.signal
         );
-        resolvedGemmaModel = targetModel;
-        return result;
+        return { ...result, usedModel: targetModel };
       } catch (error) {
         if (isAbortError(error) || options.signal?.aborted) {
           throw createAbortError();
         }
         lastError = error;
 
-        // Gemma 4 MoE repetition collapse / stall guard: immediately switch to unconstrained JSON mode
         if (error instanceof RepetitionLoopError) {
           cap.avoidStrictSchema = true;
           const recoveryModel =
@@ -580,16 +536,11 @@ async function generateStreamWithGemma(
             phase: 'connecting',
             thoughtText: '',
             answerBuffer: '',
-            retryingNote:
-              'Phát hiện lỗi lặp chuỗi từ mô hình, đang tự động chuyển sang chế độ ổn định...',
+            retryingNote: 'Phát hiện lỗi lặp chuỗi, đang tự động chuyển mô hình ổn định...',
           });
 
           try {
-            const recoveryPayload = buildEffectiveStreamPayload(
-              recoveryModel,
-              options,
-              true
-            );
+            const recoveryPayload = buildEffectivePayload(recoveryModel, options, true);
             const recovered = await consumeStreamResponse(
               ai,
               recoveryModel,
@@ -598,36 +549,30 @@ async function generateStreamWithGemma(
               options.onUpdate,
               options.signal
             );
-            resolvedGemmaModel = recoveryModel;
-            return recovered;
+            return { ...recovered, usedModel: recoveryModel };
           } catch (recoveryErr) {
             if (isAbortError(recoveryErr) || options.signal?.aborted) {
               throw createAbortError();
             }
             lastError = recoveryErr;
-            if (isNonRetryableError(recoveryErr)) {
-              throw formatAiError(recoveryErr);
-            }
-            if (isOverloadError(recoveryErr)) {
-              encounteredOverload = true;
-            }
+            if (isNonRetryableError(recoveryErr)) throw formatAiError(recoveryErr);
+            if (isFailoverEligibleError(recoveryErr)) encounteredTransient = true;
             continue;
           }
         }
 
-        // Targeted config fallback that caches model capabilities to eliminate repeat 400s
         if (isUnsupportedConfigError(error)) {
           const msgLower = getErrorMessage(error).toLowerCase();
           if (msgLower.includes('include_thoughts') || msgLower.includes('include thoughts')) {
             cap.avoidIncludeThoughts = true;
-          } else if (msgLower.includes('thinking')) {
+          } else if (msgLower.includes('thinking') || msgLower.includes('budget')) {
             cap.avoidThinkingConfig = true;
           } else if (msgLower.includes('response_schema') || msgLower.includes('json mode')) {
             cap.avoidStrictSchema = true;
           }
 
           try {
-            const adapted = buildEffectiveStreamPayload(targetModel, options, false);
+            const adapted = buildEffectivePayload(targetModel, options, false);
             const result = await consumeStreamResponse(
               ai,
               targetModel,
@@ -636,8 +581,7 @@ async function generateStreamWithGemma(
               options.onUpdate,
               options.signal
             );
-            resolvedGemmaModel = targetModel;
-            return result;
+            return { ...result, usedModel: targetModel };
           } catch (adaptedErr) {
             if (isAbortError(adaptedErr) || options.signal?.aborted) {
               throw createAbortError();
@@ -655,36 +599,27 @@ async function generateStreamWithGemma(
                   options.onUpdate,
                   options.signal
                 );
-                resolvedGemmaModel = targetModel;
-                return plainResult;
+                return { ...plainResult, usedModel: targetModel };
               } catch (plainErr) {
                 if (isAbortError(plainErr) || options.signal?.aborted) {
                   throw createAbortError();
                 }
                 lastError = plainErr;
-                if (isNonRetryableError(plainErr)) {
-                  throw formatAiError(plainErr);
-                }
-                if (isOverloadError(plainErr)) {
-                  encounteredOverload = true;
+                if (isNonRetryableError(plainErr)) throw formatAiError(plainErr);
+                if (isFailoverEligibleError(plainErr)) {
+                  encounteredTransient = true;
                   continue;
                 }
-                if (isNotFoundError(plainErr)) {
-                  continue;
-                }
+                if (isNotFoundError(plainErr)) continue;
                 break;
               }
             }
-            if (isNonRetryableError(adaptedErr)) {
-              throw formatAiError(adaptedErr);
-            }
-            if (isOverloadError(adaptedErr)) {
-              encounteredOverload = true;
+            if (isNonRetryableError(adaptedErr)) throw formatAiError(adaptedErr);
+            if (isFailoverEligibleError(adaptedErr)) {
+              encounteredTransient = true;
               continue;
             }
-            if (isNotFoundError(adaptedErr)) {
-              continue;
-            }
+            if (isNotFoundError(adaptedErr)) continue;
             break;
           }
         }
@@ -694,25 +629,16 @@ async function generateStreamWithGemma(
         }
 
         if (isNotFoundError(error)) {
-          if (!discoveredExtra) {
-            discoveredExtra = true;
-            const discovered = await resolveAvailableGemmaModels(ai);
-            for (const d of discovered) {
-              if (!modelQueue.includes(d)) {
-                modelQueue.push(d);
-              }
-            }
-          }
           continue;
         }
 
-        if (isOverloadError(error)) {
-          encounteredOverload = true;
+        if (isFailoverEligibleError(error)) {
+          encounteredTransient = true;
           options.onUpdate?.({
             phase: 'connecting',
             thoughtText: '',
             answerBuffer: '',
-            retryingNote: 'Đang tự động chuyển sang mô hình dự phòng do lưu lượng cao...',
+            retryingNote: 'Mô hình chính đang bận, tự động chuyển sang mô hình dự phòng...',
           });
           continue;
         }
@@ -721,7 +647,7 @@ async function generateStreamWithGemma(
       }
     }
 
-    if (!encounteredOverload) {
+    if (!encounteredTransient) {
       break;
     }
   }
@@ -730,19 +656,19 @@ async function generateStreamWithGemma(
 }
 
 /**
- * Unified Japanese study-reference analysis using official @google/genai
- * generateContentStream + dynamic filter-driven responseSchema + Gemma 4-valid thinkingConfig.
- * Uses ThinkingLevel.MINIMAL for fast lookups (0–2 filters) and ThinkingLevel.HIGH for deep analysis (3+ filters).
+ * Fast, streaming Japanese-Vietnamese lookup using official @google/genai.
+ * Uses user's selected model (Gemini 2.5 Flash default, or Gemma 4 26B/31B)
+ * with ultra-compact prompt & model-aware ThinkingConfig.
  */
 export async function analyzeJapaneseQuery(
   query: string,
-  domain: DictionaryDomain = 'general',
   options?: AnalyzeJapaneseOptions
 ): Promise<DictionaryEntry> {
   const { ai, model } = await getAiClient();
   const startedAt = Date.now();
   const activeFilters = options?.filters ?? DEFAULT_ANALYSIS_FILTERS;
   const enabledKeys = getEnabledFilterKeys(activeFilters);
+  const deepThinking = Boolean(options?.deepThinking);
 
   options?.onUpdate?.({
     phase: 'connecting',
@@ -750,31 +676,28 @@ export async function analyzeJapaneseQuery(
     answerBuffer: '',
   });
 
-  const systemInstruction = buildStudySystemInstruction(domain, activeFilters);
+  const systemInstruction = buildStudySystemInstruction(query, activeFilters);
   const dynamicSchema = buildStudyEntrySchema(activeFilters);
   const compactJsonTemplate = buildCompactJsonTemplate(activeFilters);
 
-  // Gemma 4 supports ONLY ThinkingLevel.MINIMAL and ThinkingLevel.HIGH
-  const thinkingLevel = selectGemmaThinkingLevel(enabledKeys.length);
-  const maxOutputTokens = selectGemmaMaxOutputTokens(enabledKeys.length, thinkingLevel);
-  const thinkingConfig =
-    thinkingLevel === ThinkingLevel.HIGH
-      ? { includeThoughts: true, thinkingLevel }
-      : { thinkingLevel };
+  const maxOutputTokens = selectGemmaMaxOutputTokens(
+    enabledKeys.length,
+    deepThinking ? ThinkingLevel.HIGH : ThinkingLevel.MINIMAL
+  );
 
   const userContent = createUserContent([
-    createPartFromText(`Phân tích ngắn gọn và chính xác theo bộ lọc đã chọn: "${query}"`),
+    createPartFromText(`Tra cứu: "${query}"`),
   ]);
 
   const jsonModeFallbackContents = createUserContent([
     createPartFromText(
-      `Phân tích ngắn gọn và chính xác: "${query}"\n\nCHỈ trả về duy nhất 1 đối tượng JSON hợp lệ theo đúng cấu trúc khóa sau (không thêm markdown, không lặp chuỗi):\n${compactJsonTemplate}`
+      `Tra cứu: "${query}"\nTrả duy nhất 1 JSON hợp lệ khớp khóa sau (không markdown):\n${compactJsonTemplate}`
     ),
   ]);
 
   const plainFallbackContents = createUserContent([
     createPartFromText(
-      `${systemInstruction}\n\nNội dung cần phân tích: "${query}"\nCHỈ trả về duy nhất 1 đối tượng JSON hợp lệ theo đúng cấu trúc sau:\n${compactJsonTemplate}`
+      `${systemInstruction}\n\nTra cứu: "${query}"\nCHỈ trả về 1 JSON hợp lệ:\n${compactJsonTemplate}`
     ),
   ]);
 
@@ -783,12 +706,12 @@ export async function analyzeJapaneseQuery(
     responseMimeType: 'application/json',
     responseSchema: dynamicSchema,
     maxOutputTokens,
-    thinkingConfig,
   };
 
-  let { thoughtText, answerBuffer } = await generateStreamWithGemma(ai, model, {
+  let { thoughtText, answerBuffer, usedModel } = await generateStreamWithFailover(ai, model, {
     contents: userContent,
     config: primaryConfig,
+    deepThinking,
     jsonModeFallbackContents,
     plainFallbackContents,
     onUpdate: options?.onUpdate,
@@ -805,18 +728,17 @@ export async function analyzeJapaneseQuery(
   try {
     const rawText = answerBuffer.trim();
     if (!rawText) {
-      throw new Error('Không nhận được dữ liệu phản hồi từ Gemma.');
+      throw new Error('Không nhận được dữ liệu phản hồi từ AI.');
     }
     parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(rawText);
   } catch {
-    // One clean recovery pass without strict responseSchema if output was truncated or malformed JSON
     const fallbackModel =
-      GEMMA_FAILOVER_POOL.find((m) => m !== resolvedGemmaModel) ?? resolvedGemmaModel;
+      MODEL_FAILOVER_POOL.find((m) => m !== usedModel) ?? usedModel;
     options?.onUpdate?.({
       phase: 'connecting',
       thoughtText: '',
       answerBuffer: '',
-      retryingNote: 'Kết quả JSON chưa hoàn chỉnh, đang tự động yêu cầu lại ở chế độ ổn định...',
+      retryingNote: 'JSON chưa hoàn chỉnh, đang tự động yêu cầu lại ở chế độ ổn định...',
     });
 
     const recovered = await consumeStreamResponse(
@@ -827,7 +749,7 @@ export async function analyzeJapaneseQuery(
         systemInstruction,
         responseMimeType: 'application/json',
         maxOutputTokens: Math.min(4096, maxOutputTokens + 1024),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: buildThinkingConfigForModel(fallbackModel, false),
       },
       options?.onUpdate,
       options?.signal
@@ -837,17 +759,15 @@ export async function analyzeJapaneseQuery(
 
     const recoveredText = answerBuffer.trim();
     if (!recoveredText) {
-      throw new Error('Không nhận được dữ liệu phản hồi hợp lệ từ Gemma.');
+      throw new Error('Không nhận được dữ liệu phản hồi hợp lệ từ AI.');
     }
     parsed = extractJsonFromModelText<Partial<DictionaryEntry>>(recoveredText);
-    resolvedGemmaModel = fallbackModel;
   }
 
   const entry = normalizeStudyEntry(parsed, query);
   const trimmedThought = thoughtText.trim();
   const elapsedMs = Date.now() - startedAt;
 
-  // Strictly enforce user filter on returned sections even if a fallback model returned extra fields
   return {
     ...entry,
     chia_the: activeFilters.chia_the ? entry.chia_the : undefined,
@@ -856,10 +776,174 @@ export async function analyzeJapaneseQuery(
     giai_thich: activeFilters.giai_thich_n5 ? entry.giai_thich : [],
     vi_du: activeFilters.vi_du ? entry.vi_du : [],
     cum_tu_luyen_viet: activeFilters.luyen_viet ? entry.cum_tu_luyen_viet : undefined,
+    muc_do_lich_su: activeFilters.muc_do_lich_su ? entry.muc_do_lich_su : undefined,
+    sac_thai: activeFilters.sac_thai ? entry.sac_thai : undefined,
     bo_loc_ap_dung: enabledKeys,
     ...(trimmedThought ? { qua_trinh_suy_luan: trimmedThought } : {}),
     thoi_gian_suy_luan_ms: elapsedMs,
   };
+}
+
+/**
+ * On-demand single-section fetcher: loads ONLY one missing section (e.g. `vi_du` or `chia_the`)
+ * in ~1 second and returns the merged DictionaryEntry without re-running the entire lookup.
+ */
+export async function fetchAdditionalSection(
+  entry: DictionaryEntry,
+  sectionKey: AnalysisFilterKey
+): Promise<DictionaryEntry> {
+  const { ai, model } = await getAiClient();
+  const sectionSchema = buildSingleSectionSchema(sectionKey);
+  const promptText = buildSingleSectionPrompt(entry, sectionKey);
+  const propertyName = OPTIONAL_SECTION_SCHEMAS[sectionKey].propertyName;
+
+  const userContent = createUserContent([createPartFromText(promptText)]);
+
+  const response = await generateWithFailover(ai, model, {
+    contents: userContent,
+    jsonModeFallbackContents: userContent,
+    plainFallbackContents: userContent,
+    deepThinking: false,
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: sectionSchema,
+      maxOutputTokens: 1536,
+    },
+  });
+
+  const rawText = (response.text ?? '').trim();
+  if (!rawText) {
+    throw new Error('Không nhận được dữ liệu bổ sung từ AI.');
+  }
+
+  const parsedSection = extractJsonFromModelText<Record<string, unknown>>(rawText);
+  const mergedRaw: Partial<DictionaryEntry> = {
+    ...entry,
+    [propertyName]: parsedSection[propertyName],
+  };
+
+  const normalized = normalizeStudyEntry(mergedRaw, entry.tu_tieng_nhat);
+  const existingFilters = new Set<AnalysisFilterKey>(entry.bo_loc_ap_dung ?? []);
+  existingFilters.add(sectionKey);
+
+  return {
+    ...entry,
+    chia_the: sectionKey === 'chia_the' ? (normalized.chia_the ?? []) : entry.chia_the,
+    tach_tu_vung:
+      sectionKey === 'tach_tu_vung' ? (normalized.tach_tu_vung ?? []) : entry.tach_tu_vung,
+    ngu_phap: sectionKey === 'ngu_phap' ? (normalized.ngu_phap ?? []) : entry.ngu_phap,
+    giai_thich:
+      sectionKey === 'giai_thich_n5' ? (normalized.giai_thich ?? []) : entry.giai_thich,
+    vi_du: sectionKey === 'vi_du' ? (normalized.vi_du ?? []) : entry.vi_du,
+    cum_tu_luyen_viet:
+      sectionKey === 'luyen_viet'
+        ? (normalized.cum_tu_luyen_viet ?? [])
+        : entry.cum_tu_luyen_viet,
+    muc_do_lich_su:
+      sectionKey === 'muc_do_lich_su'
+        ? (normalized.muc_do_lich_su ?? [])
+        : entry.muc_do_lich_su,
+    sac_thai: sectionKey === 'sac_thai' ? normalized.sac_thai : entry.sac_thai,
+    bo_loc_ap_dung: Array.from(existingFilters),
+  };
+}
+
+export interface RoleplayReplyPayload {
+  reply_jp: string;
+  reply_reading: string;
+  reply_vi: string;
+  feedback_tip: string;
+  natural_suggestion?: string;
+}
+
+/**
+ * Interactive single-turn AI roleplay partner for real-life Japanese/Vietnamese scenarios.
+ */
+export async function sendRoleplayTurn(
+  scenario: RoleplayScenario,
+  historyTurns: RoleplayTurn[],
+  userMessage: string
+): Promise<RoleplayReplyPayload> {
+  const { ai, model } = await getAiClient();
+  const systemInstruction = buildRoleplaySystemInstruction(scenario);
+
+  const transcript = historyTurns
+    .slice(-6)
+    .map((t) =>
+      t.speaker === 'ai'
+        ? `${scenario.partnerRole}: ${scenario.direction === 'vn_practice' ? t.textVi || t.textJp : t.textJp}`
+        : `Người học: ${t.textJp}`
+    )
+    .join('\n');
+
+  const promptText = `Lịch sử hội thoại gần nhất:\n${transcript}\nNgười học vừa nói: "${userMessage.trim()}"\nHãy đáp lại nhập vai và góp ý ngắn gọn bằng JSON.`;
+
+  const userContent = createUserContent([createPartFromText(promptText)]);
+  const fallbackContent = createUserContent([
+    createPartFromText(
+      `${promptText}\nCHỈ trả về 1 JSON hợp lệ: {"reply_jp":"...","reply_reading":"...","reply_vi":"...","feedback_tip":"...","natural_suggestion":"..."}`
+    ),
+  ]);
+
+  const response = await generateWithFailover(ai, model, {
+    contents: userContent,
+    jsonModeFallbackContents: fallbackContent,
+    plainFallbackContents: fallbackContent,
+    deepThinking: false,
+    config: {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: ROLEPLAY_TURN_SCHEMA,
+      maxOutputTokens: 1024,
+    },
+  });
+
+  const rawText = (response.text ?? '').trim();
+  if (!rawText) {
+    throw new Error('Không nhận được phản hồi hội thoại từ AI.');
+  }
+
+  const parsed = extractJsonFromModelText<Partial<RoleplayReplyPayload>>(rawText);
+  return {
+    reply_jp: (parsed.reply_jp ?? '').trim() || '承知しました。',
+    reply_reading: (parsed.reply_reading ?? '').trim(),
+    reply_vi: (parsed.reply_vi ?? '').trim() || 'Tôi đã hiểu.',
+    feedback_tip: (parsed.feedback_tip ?? '').trim() || 'Câu nói rõ ràng, tự nhiên.',
+    natural_suggestion: parsed.natural_suggestion?.trim() || undefined,
+  };
+}
+
+/**
+ * Quick 1-click connection & latency verifier for ApiKeyModal.
+ */
+export async function testApiConnection(
+  apiKey: string,
+  modelId: string
+): Promise<{ latencyMs: number; model: string }> {
+  const cleanedKey = apiKey.trim();
+  if (!cleanedKey) {
+    throw new MissingApiKeyError();
+  }
+
+  const testAi = new GoogleGenAI({ apiKey: cleanedKey });
+  const startedAt = Date.now();
+
+  try {
+    await testAi.models.generateContent({
+      model: modelId,
+      contents: 'Reply with OK',
+      config: {
+        maxOutputTokens: 16,
+        thinkingConfig: buildThinkingConfigForModel(modelId, false),
+      },
+    });
+    return {
+      latencyMs: Date.now() - startedAt,
+      model: modelId,
+    };
+  } catch (error) {
+    throw formatAiError(error);
+  }
 }
 
 /**
@@ -871,7 +955,7 @@ export async function recognizeDrawnKanji(imageDataUrl: string): Promise<string[
   const { mimeType, data } = parseDataUrl(imageDataUrl);
 
   const instructionText =
-    'Nhận dạng chữ tiếng Nhật (Kanji, Hiragana hoặc Katakana) được viết tay trong hình. Trả về tối đa 8 ký tự ứng viên khả dĩ nhất, sắp xếp theo độ chính xác giảm dần. Mỗi phần tử chỉ chứa duy nhất 1 ký tự.';
+    'Nhận dạng chữ tiếng Nhật (Kanji, Hiragana hoặc Katakana) được viết tay trong hình. Trả về tối đa 8 ký tự ứng viên khả dĩ nhất theo thứ tự chính xác giảm dần. Mỗi phần tử đúng 1 ký tự.';
 
   const userContent = createUserContent([
     createPartFromBase64(data, mimeType),
@@ -883,15 +967,16 @@ export async function recognizeDrawnKanji(imageDataUrl: string): Promise<string[
     createPartFromText(`${instructionText}\nCHỈ trả về JSON: {"candidates": ["字", "学"]}`),
   ]);
 
-  const response = await generateWithGemma(ai, model, {
+  const response = await generateWithFailover(ai, model, {
     contents: userContent,
+    jsonModeFallbackContents: plainFallbackContents,
+    plainFallbackContents,
+    deepThinking: false,
     config: {
       responseMimeType: 'application/json',
       responseSchema: HANDWRITING_SCHEMA,
       maxOutputTokens: 512,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
-    plainFallbackContents,
   });
 
   const rawText = (response.text ?? '').trim();
@@ -914,7 +999,7 @@ export async function recognizeImageText(
   const { mimeType, data } = parseDataUrl(imageDataUrl);
 
   const instructionText =
-    'Trích xuất chính xác toàn bộ văn bản tiếng Nhật (Kanji, Hiragana, Katakana) có trong vùng hình ảnh này. Bỏ qua chú thích furigana nhỏ nếu gây lặp chữ.';
+    'Trích xuất chính xác toàn bộ văn bản tiếng Nhật (Kanji, Hiragana, Katakana) có trong hình ảnh này. Bỏ qua furigana nhỏ nếu gây lặp chữ.';
 
   const userContent = createUserContent([
     createPartFromBase64(data, mimeType),
@@ -928,15 +1013,16 @@ export async function recognizeImageText(
     ),
   ]);
 
-  const response = await generateWithGemma(ai, model, {
+  const response = await generateWithFailover(ai, model, {
     contents: userContent,
+    jsonModeFallbackContents: plainFallbackContents,
+    plainFallbackContents,
+    deepThinking: false,
     config: {
       responseMimeType: 'application/json',
       responseSchema: OCR_SCHEMA,
       maxOutputTokens: 1024,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
-    plainFallbackContents,
   });
 
   const rawText = (response.text ?? '').trim();
@@ -950,22 +1036,30 @@ export async function recognizeImageText(
 
 // Client-side lazy-loaded local Kanji Hán-Việt database (public/data/kanjiData.json)
 let kanjiMapPromise: Promise<Map<string, KanjiDetail>> | null = null;
+let kanjiListPromise: Promise<KanjiDetail[]> | null = null;
 
-function loadKanjiMap(): Promise<Map<string, KanjiDetail>> {
-  if (!kanjiMapPromise) {
-    kanjiMapPromise = fetch(`${import.meta.env.BASE_URL}data/kanjiData.json`)
+function loadKanjiList(): Promise<KanjiDetail[]> {
+  if (!kanjiListPromise) {
+    kanjiListPromise = fetch(`${import.meta.env.BASE_URL}data/kanjiData.json`)
       .then(async (res) => {
         if (!res.ok) throw new Error('Không thể tải dữ liệu Kanji cục bộ.');
         const list = (await res.json()) as KanjiDetail[];
-        const map = new Map<string, KanjiDetail>();
-        for (const item of list) {
-          if (item && typeof item.kanji === 'string') {
-            map.set(item.kanji, item);
-          }
-        }
-        return map;
+        return Array.isArray(list) ? list.filter((i) => i && typeof i.kanji === 'string') : [];
       })
-      .catch(() => new Map<string, KanjiDetail>());
+      .catch(() => []);
+  }
+  return kanjiListPromise;
+}
+
+function loadKanjiMap(): Promise<Map<string, KanjiDetail>> {
+  if (!kanjiMapPromise) {
+    kanjiMapPromise = loadKanjiList().then((list) => {
+      const map = new Map<string, KanjiDetail>();
+      for (const item of list) {
+        map.set(item.kanji, item);
+      }
+      return map;
+    });
   }
   return kanjiMapPromise;
 }
@@ -978,6 +1072,31 @@ export async function fetchKanjiInfo(chars: string[]): Promise<KanjiDetail[]> {
     const found = map.get(ch);
     if (found) results.push(found);
   }
+  return results;
+}
+
+/**
+ * 0ms local search across 2,100+ Kanji (matching character, Hán-Việt, or On/Kun reading)
+ * for instant autocomplete suggestions while typing.
+ */
+export async function searchLocalKanji(query: string, limit = 5): Promise<KanjiDetail[]> {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const list = await loadKanjiList();
+  const results: KanjiDetail[] = [];
+
+  for (const item of list) {
+    if (results.length >= limit) break;
+    const kanjiMatch = item.kanji === query.trim();
+    const meanMatch = item.mean?.some((m) => m.toLowerCase().includes(q));
+    const kunMatch = item.kun?.some((k) => k.toLowerCase().replace('.', '').includes(q));
+    const onMatch = item.on?.some((o) => o.toLowerCase().includes(q));
+
+    if (kanjiMatch || meanMatch || kunMatch || onMatch) {
+      results.push(item);
+    }
+  }
+
   return results;
 }
 
@@ -1010,7 +1129,7 @@ export async function fetchKanjiSvgText(code: string): Promise<string | null> {
 
     const sources = [
       `https://cdn.jsdelivr.net/gh/KanjiVG/kanjivg@master/kanji/${padded}.svg`,
-      `https://raw.githubusercontent.com/KanjiVG/kanjivg/master/kanji/${padded}.svg`,
+      `https://raw.githubusercontent.com/KanjiVG/kanjivg@master/kanji/${padded}.svg`,
     ];
 
     for (const url of sources) {
