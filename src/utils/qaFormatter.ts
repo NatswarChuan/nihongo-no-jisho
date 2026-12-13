@@ -4,9 +4,12 @@ export interface InlineSegment {
 }
 
 export type QaContentBlock =
-  | { type: 'heading'; text: string }
+  | { type: 'heading'; level: number; text: string }
   | { type: 'paragraph'; segments: InlineSegment[] }
-  | { type: 'list'; ordered: boolean; items: InlineSegment[][] };
+  | { type: 'list'; ordered: boolean; items: InlineSegment[][] }
+  | { type: 'blockquote'; segments: InlineSegment[] }
+  | { type: 'table'; headers: InlineSegment[][]; rows: InlineSegment[][][] }
+  | { type: 'divider' };
 
 /**
  * Safely tokenizes inline **bold** and `code` spans without raw HTML injection.
@@ -36,9 +39,29 @@ export function parseInlineSegments(line: string): InlineSegment[] {
   return segments.length > 0 ? segments : [{ type: 'text', text: line }];
 }
 
+function splitMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = splitMarkdownTableRow(trimmed);
+  return cells.length >= 2 && cells.every((cell) => /^:?-{2,}:?$/.test(cell));
+}
+
+function isMarkdownTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = splitMarkdownTableRow(trimmed);
+  return cells.length >= 2 && cells.some((cell) => cell.length > 0);
+}
+
 /**
  * Parses streamed AI markdown-like text into clean editorial blocks
- * (headings, bullet/numbered lists, and paragraphs) for safe React rendering.
+ * (headings, bullet/numbered lists, tables, blockquotes, dividers, and paragraphs)
+ * for safe React rendering.
  */
 export function parseQaMarkdownBlocks(rawText: string): QaContentBlock[] {
   const normalized = rawText.replace(/\r\n/g, '\n').trim();
@@ -50,6 +73,7 @@ export function parseQaMarkdownBlocks(rawText: string): QaContentBlock[] {
   let paragraphLines: string[] = [];
   let listItems: InlineSegment[][] = [];
   let listOrdered = false;
+  let quoteLines: string[] = [];
 
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
@@ -66,28 +90,84 @@ export function parseQaMarkdownBlocks(rawText: string): QaContentBlock[] {
     listItems = [];
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  const flushQuote = () => {
+    if (quoteLines.length === 0) return;
+    const joined = quoteLines.join(' ').trim();
+    if (joined) {
+      blocks.push({ type: 'blockquote', segments: parseInlineSegments(joined) });
+    }
+    quoteLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
     if (!line) {
       flushParagraph();
       flushList();
+      flushQuote();
       continue;
     }
 
-    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (/^[-*_]{3,}$/.test(line)) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      blocks.push({ type: 'divider' });
+      continue;
+    }
+
+    // Markdown table: header row + separator row + 0..N body rows
+    if (
+      isMarkdownTableRow(line) &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1])
+    ) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+
+      const headers = splitMarkdownTableRow(line).map((cell) => parseInlineSegments(cell));
+      const rows: InlineSegment[][][] = [];
+      i += 1; // skip separator
+
+      while (i + 1 < lines.length && isMarkdownTableRow(lines[i + 1])) {
+        i += 1;
+        const rawCells = splitMarkdownTableRow(lines[i]);
+        const paddedCells = headers.map((_, idx) => parseInlineSegments(rawCells[idx] ?? ''));
+        rows.push(paddedCells);
+      }
+
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       flushParagraph();
       flushList();
+      flushQuote();
       blocks.push({
         type: 'heading',
-        text: headingMatch[1].replace(/\*\*/g, '').trim(),
+        level: headingMatch[1].length,
+        text: headingMatch[2].replace(/\*\*/g, '').trim(),
       });
+      continue;
+    }
+
+    const quoteMatch = line.match(/^>\s?(.*)$/);
+    if (quoteMatch) {
+      flushParagraph();
+      flushList();
+      if (quoteMatch[1].trim()) {
+        quoteLines.push(quoteMatch[1].trim());
+      }
       continue;
     }
 
     const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
     if (bulletMatch) {
       flushParagraph();
+      flushQuote();
       if (listItems.length > 0 && listOrdered) {
         flushList();
       }
@@ -99,6 +179,7 @@ export function parseQaMarkdownBlocks(rawText: string): QaContentBlock[] {
     const orderedMatch = line.match(/^\d+[.)]\s+(.+)$/);
     if (orderedMatch) {
       flushParagraph();
+      flushQuote();
       if (listItems.length > 0 && !listOrdered) {
         flushList();
       }
@@ -108,11 +189,13 @@ export function parseQaMarkdownBlocks(rawText: string): QaContentBlock[] {
     }
 
     flushList();
+    flushQuote();
     paragraphLines.push(line);
   }
 
   flushParagraph();
   flushList();
+  flushQuote();
 
   return blocks;
 }
@@ -133,7 +216,6 @@ export function extractJapaneseTermsFromText(text: string, limit = 6): string[] 
   for (const raw of matches) {
     const cleaned = raw.replace(/^[・ー]+|[・ー]+$/g, '').trim();
     if (!cleaned || cleaned.length < 2) continue;
-    // Skip pure single-kana particles or duplicated chunks
     if (seen.has(cleaned)) continue;
     seen.add(cleaned);
     results.push(cleaned);

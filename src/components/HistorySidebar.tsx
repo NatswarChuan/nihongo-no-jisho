@@ -71,7 +71,7 @@ export function HistorySidebar({
   return (
     <aside
       aria-label="Lịch sử tra cứu"
-      className="flex flex-col rounded-xl border border-stone-200/90 bg-white dark:border-stone-800 dark:bg-[#1A1918] lg:h-[calc(100vh-5.5rem)]"
+      className="flex flex-col rounded-xl border border-stone-200/90 bg-white dark:border-stone-800 dark:bg-[#1A1918] lg:h-[calc(100dvh-5.75rem)] overflow-hidden"
     >
       <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3 dark:border-stone-800/80">
         <div className="flex items-center gap-2 min-w-0">
@@ -147,7 +147,7 @@ export function HistorySidebar({
       </div>
 
       {/* Scrollable list */}
-      <div className="flex-1 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800/70 max-h-60 lg:max-h-none">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain thin-scrollbar divide-y divide-stone-100 dark:divide-stone-800/70 max-h-60 lg:max-h-none">
         {filteredItems.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-stone-500 dark:text-stone-400">
             {onlyFavorites

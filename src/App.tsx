@@ -690,7 +690,13 @@ export function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+      <main
+        className={
+          activeView === 'qa'
+            ? 'mx-auto h-[calc(100dvh-3.5rem)] max-w-[1440px] overflow-hidden px-3 py-3 sm:px-6 sm:py-4'
+            : 'mx-auto max-w-[1440px] px-4 py-5 sm:px-6'
+        }
+      >
         {activeView === 'flashcards' ? (
           <FlashcardsView
             historyItems={history}
@@ -723,8 +729,8 @@ export function App() {
                 : 'lg:grid-cols-[264px_minmax(0,1fr)_360px]'
             }`}
           >
-            {/* Left Column: Collapsible Search History */}
-            <div className="order-3 lg:order-1">
+            {/* Left Column: Sticky Collapsible Search History */}
+            <div className="order-3 lg:order-1 lg:sticky lg:top-[4.75rem]">
               <HistorySidebar
                 items={history}
                 activeTerm={activeKey}
@@ -786,8 +792,8 @@ export function App() {
               />
             </div>
 
-            {/* Right Column: Focused Kanji Writing Practice + Instant Hán-Việt Breakdown + Related Vocab */}
-            <div className="order-2 lg:order-3 space-y-5 min-w-0">
+            {/* Right Column: Sticky Kanji Writing Practice + Instant Hán-Việt Breakdown + Related Vocab */}
+            <div className="order-2 lg:order-3 space-y-5 min-w-0 lg:sticky lg:top-[4.75rem] lg:max-h-[calc(100dvh-5.75rem)] lg:overflow-y-auto lg:pr-1 thin-scrollbar">
               <WritingPracticePanel
                 entry={activeEntry}
                 customText={customStrokeText}

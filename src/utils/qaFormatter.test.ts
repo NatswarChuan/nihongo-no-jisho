@@ -59,3 +59,30 @@ test('buildQaThreadTitle normalizes whitespace and truncates long questions', ()
   assert.ok(title.endsWith('…'));
   assert.ok(title.length <= 49);
 });
+
+test('parseQaMarkdownBlocks parses comparison tables, blockquotes, and dividers', () => {
+  const md = `## So sánh nhanh
+
+| Từ vựng | Cách đọc | Vai trò |
+| --- | --- | --- |
+| **仕様書** | しようしょ | Đặc tả chức năng |
+| **設計書** | せっけいしょ | Tài liệu thiết kế |
+
+> Lưu ý: Trong dự án BrSE cần phân biệt rõ tài liệu đặc tả và thiết kế.
+
+---
+
+Tóm lại hãy đối chiếu theo từng giai đoạn.`;
+
+  const blocks = parseQaMarkdownBlocks(md);
+  assert.equal(blocks.length, 5);
+  assert.equal(blocks[0].type, 'heading');
+  assert.equal(blocks[1].type, 'table');
+  if (blocks[1].type === 'table') {
+    assert.equal(blocks[1].headers.length, 3);
+    assert.equal(blocks[1].rows.length, 2);
+  }
+  assert.equal(blocks[2].type, 'blockquote');
+  assert.equal(blocks[3].type, 'divider');
+  assert.equal(blocks[4].type, 'paragraph');
+});

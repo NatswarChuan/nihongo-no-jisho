@@ -433,7 +433,7 @@ export function DictionaryResultView({
             <p className="text-xs font-semibold text-stone-500 dark:text-stone-400">
               Ghi chú học tập
             </p>
-            <p className="mt-1 text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+            <p className="mt-1 text-[15px] leading-[1.7] text-stone-700 dark:text-stone-300">
               {entry.ghi_chu_hoc_tap}
             </p>
           </div>
@@ -659,7 +659,7 @@ export function DictionaryResultView({
                 )}
 
                 {gp.giai_thich && (
-                  <p className="mt-1.5 text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+                  <p className="mt-1.5 text-[15px] leading-[1.7] text-stone-700 dark:text-stone-300">
                     {gp.giai_thich}
                   </p>
                 )}
@@ -882,7 +882,7 @@ export function DictionaryResultView({
                   <Volume2 className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
-              <p className="text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+              <p className="text-[15px] leading-[1.72] text-stone-700 dark:text-stone-300">
                 {exp.giai_thich_tieng_viet}
               </p>
             </div>
@@ -896,19 +896,19 @@ export function DictionaryResultView({
           <h2 className="text-xs font-semibold text-stone-500 dark:text-stone-400">
             Ví dụ sử dụng
           </h2>
-          <div className="space-y-3.5">
+          <div className="space-y-4">
             {examples.map((ex, idx) => (
               <div key={idx} className="flex items-start justify-between gap-3">
                 <div className="space-y-1">
-                  <p className="font-jp text-sm font-medium text-stone-900 dark:text-stone-100">
+                  <p className="font-jp text-[15px] font-medium leading-[1.65] text-stone-900 dark:text-stone-100">
                     {ex.vi_du_tieng_nhat}
                   </p>
                   {ex.phien_am_hiragana && (
-                    <p className="font-jp text-xs text-[#1E4068] dark:text-[#86B3E6]">
+                    <p className="font-jp text-xs leading-relaxed text-[#1E4068] dark:text-[#86B3E6]">
                       {ex.phien_am_hiragana}
                     </p>
                   )}
-                  <p className="text-sm text-stone-600 dark:text-stone-300">
+                  <p className="text-[15px] leading-[1.65] text-stone-600 dark:text-stone-300">
                     {ex.vi_du_tieng_viet}
                   </p>
                 </div>
