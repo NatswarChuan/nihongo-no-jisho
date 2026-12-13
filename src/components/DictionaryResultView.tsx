@@ -6,6 +6,7 @@ import {
   Copy,
   ExternalLink,
   Loader2,
+  MessageSquare,
   Plus,
   RefreshCw,
   Star,
@@ -37,6 +38,7 @@ interface DictionaryResultViewProps {
   onLoadSection: (sectionKey: AnalysisFilterKey) => void;
   onOpenKanjiModal: (kanjiChars: string[], initialChar?: string) => void;
   onLookupTerm: (term: string) => void;
+  onAskAi?: (entry: DictionaryEntry) => void;
   onNotify: (message: string) => void;
 }
 
@@ -73,6 +75,7 @@ export function DictionaryResultView({
   onLoadSection,
   onOpenKanjiModal,
   onLookupTerm,
+  onAskAi,
   onNotify,
 }: DictionaryResultViewProps) {
   const [copied, setCopied] = useState(false);
@@ -369,6 +372,17 @@ export function DictionaryResultView({
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Làm mới</span>
           </button>
+
+          {onAskAi && (
+            <button
+              type="button"
+              onClick={() => onAskAi(entry)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-[#1E4068] transition-colors hover:border-[#1E4068]/40 hover:bg-[#1E4068]/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C83E2B] dark:border-stone-700/80 dark:bg-[#141413] dark:text-[#86B3E6] dark:hover:border-[#86B3E6]/50 whitespace-nowrap shrink-0"
+            >
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Hỏi AI</span>
+            </button>
+          )}
 
           <a
             href={`https://mazii.net/vi-VN/search/word/javi/${encodeURIComponent(entry.tu_tieng_nhat)}`}

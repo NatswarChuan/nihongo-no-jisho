@@ -8,6 +8,7 @@ import {
   OCR_SCHEMA,
   STUDY_ENTRY_SCHEMA,
   buildCompactJsonTemplate,
+  buildQaSystemInstruction,
   buildSingleSectionPrompt,
   buildSingleSectionSchema,
   buildStudyEntrySchema,
@@ -210,4 +211,18 @@ test('buildSingleSectionSchema supports muc_do_lich_su and sac_thai', () => {
   assert.deepEqual(nuanceSchema.required, ['sac_thai']);
   assert.equal(nuanceSchema.properties?.sac_thai?.type, Type.OBJECT);
 });
+
+test('buildQaSystemInstruction adapts to detected query context and optional active entry', () => {
+  const itQa = buildQaSystemInstruction('Giải thích thuật ngữ 結合テスト trong dự án Nhật');
+  assert.match(itQa, /Công nghệ Thông tin/);
+
+  const withEntry = buildQaSystemInstruction('Khi nào dùng với sếp?', {
+    tu_tieng_nhat: '食べる',
+    cach_doc: 'たべる',
+    nghia_tieng_viet: 'Ăn',
+  });
+  assert.match(withEntry, /食べる/);
+  assert.match(withEntry, /kính ngữ/i);
+});
+
 

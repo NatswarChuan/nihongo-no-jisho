@@ -15,8 +15,7 @@ import {
   type AnalysisFilters,
   type DictionaryEntry,
   type KanjiDetail,
-  type RoleplayScenario,
-  type RoleplayTurn,
+  type QaMessage,
 } from '../types/dictionary';
 import { extractJsonFromModelText, normalizeStudyEntry } from '../utils/japanese';
 import {
@@ -33,9 +32,8 @@ import {
   HANDWRITING_SCHEMA,
   OCR_SCHEMA,
   OPTIONAL_SECTION_SCHEMAS,
-  ROLEPLAY_TURN_SCHEMA,
   buildCompactJsonTemplate,
-  buildRoleplaySystemInstruction,
+  buildQaSystemInstruction,
   buildSingleSectionPrompt,
   buildSingleSectionSchema,
   buildStudyEntrySchema,
@@ -848,68 +846,86 @@ export async function fetchAdditionalSection(
   };
 }
 
-export interface RoleplayReplyPayload {
-  reply_jp: string;
-  reply_reading: string;
-  reply_vi: string;
-  feedback_tip: string;
-  natural_suggestion?: string;
+export interface AskTutorOptions {
+  contextEntry?: Pick<DictionaryEntry, 'tu_tieng_nhat' | 'cach_doc' | 'nghia_tieng_viet'> | null;
+  deepThinking?: boolean;
+  onUpdate?: (update: AnalysisStreamUpdate) => void;
+  signal?: AbortSignal;
+}
+
+export interface AskTutorResult {
+  answer: string;
+  thoughtText?: string;
+  durationMs: number;
 }
 
 /**
- * Interactive single-turn AI roleplay partner for real-life Japanese/Vietnamese scenarios.
+ * Streaming multi-turn Japanese ↔ Vietnamese AI Q&A tutor with automatic
+ * query-context adaptation, optional live thinking trace, and model failover.
  */
-export async function sendRoleplayTurn(
-  scenario: RoleplayScenario,
-  historyTurns: RoleplayTurn[],
-  userMessage: string
-): Promise<RoleplayReplyPayload> {
+export async function askJapaneseTutorStream(
+  historyMessages: QaMessage[],
+  question: string,
+  options?: AskTutorOptions
+): Promise<AskTutorResult> {
   const { ai, model } = await getAiClient();
-  const systemInstruction = buildRoleplaySystemInstruction(scenario);
+  const startedAt = Date.now();
+  const cleanedQuestion = question.trim();
+  const deepThinking = Boolean(options?.deepThinking);
 
-  const transcript = historyTurns
-    .slice(-6)
-    .map((t) =>
-      t.speaker === 'ai'
-        ? `${scenario.partnerRole}: ${scenario.direction === 'vn_practice' ? t.textVi || t.textJp : t.textJp}`
-        : `Người học: ${t.textJp}`
-    )
+  options?.onUpdate?.({
+    phase: 'connecting',
+    thoughtText: '',
+    answerBuffer: '',
+  });
+
+  const systemInstruction = buildQaSystemInstruction(cleanedQuestion, options?.contextEntry);
+
+  // Build structured multi-turn contents (last 8 messages + current question)
+  const recentHistory = historyMessages.slice(-8);
+  const contents: ContentListUnion = [
+    ...recentHistory.map((msg) => ({
+      role: msg.role === 'assistant' ? ('model' as const) : ('user' as const),
+      parts: [createPartFromText(msg.content)],
+    })),
+    {
+      role: 'user' as const,
+      parts: [createPartFromText(cleanedQuestion)],
+    },
+  ];
+
+  const plainTranscript = recentHistory
+    .map((m) => `${m.role === 'assistant' ? 'Gia sư' : 'Người học'}: ${m.content}`)
     .join('\n');
-
-  const promptText = `Lịch sử hội thoại gần nhất:\n${transcript}\nNgười học vừa nói: "${userMessage.trim()}"\nHãy đáp lại nhập vai và góp ý ngắn gọn bằng JSON.`;
-
-  const userContent = createUserContent([createPartFromText(promptText)]);
-  const fallbackContent = createUserContent([
+  const plainFallbackContents = createUserContent([
     createPartFromText(
-      `${promptText}\nCHỈ trả về 1 JSON hợp lệ: {"reply_jp":"...","reply_reading":"...","reply_vi":"...","feedback_tip":"...","natural_suggestion":"..."}`
+      `${systemInstruction}${plainTranscript ? `\n\nHội thoại trước đó:\n${plainTranscript}` : ''}\n\nCâu hỏi mới: ${cleanedQuestion}`
     ),
   ]);
 
-  const response = await generateWithFailover(ai, model, {
-    contents: userContent,
-    jsonModeFallbackContents: fallbackContent,
-    plainFallbackContents: fallbackContent,
-    deepThinking: false,
+  const { thoughtText, answerBuffer } = await generateStreamWithFailover(ai, model, {
+    contents,
+    jsonModeFallbackContents: contents,
+    plainFallbackContents,
+    deepThinking,
     config: {
       systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: ROLEPLAY_TURN_SCHEMA,
-      maxOutputTokens: 1024,
+      maxOutputTokens: deepThinking ? 3072 : 2048,
     },
+    onUpdate: options?.onUpdate,
+    signal: options?.signal,
   });
 
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new Error('Không nhận được phản hồi hội thoại từ AI.');
+  const answer = answerBuffer.trim();
+  if (!answer) {
+    throw new Error('Không nhận được câu trả lời từ AI.');
   }
 
-  const parsed = extractJsonFromModelText<Partial<RoleplayReplyPayload>>(rawText);
+  const trimmedThought = thoughtText.trim();
   return {
-    reply_jp: (parsed.reply_jp ?? '').trim() || '承知しました。',
-    reply_reading: (parsed.reply_reading ?? '').trim(),
-    reply_vi: (parsed.reply_vi ?? '').trim() || 'Tôi đã hiểu.',
-    feedback_tip: (parsed.feedback_tip ?? '').trim() || 'Câu nói rõ ràng, tự nhiên.',
-    natural_suggestion: parsed.natural_suggestion?.trim() || undefined,
+    answer,
+    ...(trimmedThought ? { thoughtText: trimmedThought } : {}),
+    durationMs: Date.now() - startedAt,
   };
 }
 

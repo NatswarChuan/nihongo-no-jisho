@@ -1,4 +1,4 @@
-export type AppView = 'dictionary' | 'scenarios' | 'flashcards';
+export type AppView = 'dictionary' | 'qa' | 'flashcards';
 export type FlashcardMode = 'kanji' | 'reading';
 export type StudyInputType = 'word' | 'sentence' | 'vn_to_jp';
 
@@ -145,45 +145,21 @@ export interface SrsCardState {
   lapses: number;
 }
 
-export type ScenarioCategoryId =
-  | 'xkld_life'
-  | 'office_it'
-  | 'student_school'
-  | 'jp_to_vn';
-
-export interface ScenarioPhrase {
+export interface QaMessage {
   id: string;
-  category: ScenarioCategoryId;
-  subtopic: string;
-  japanese: string;
-  reading: string;
-  vietnamese: string;
-  register: string;
-  note: string;
+  role: 'user' | 'assistant';
+  content: string;
+  thoughtText?: string;
+  durationMs?: number;
+  createdAt: number;
+  contextTerm?: string;
 }
 
-export interface RoleplayScenario {
+export interface QaThread {
   id: string;
-  category: ScenarioCategoryId;
   title: string;
-  subtitle: string;
-  partnerRole: string;
-  userGoal: string;
-  openingJp: string;
-  openingReading: string;
-  openingVi: string;
-  suggestedReplies: Array<{ text: string; hint: string }>;
-  direction: 'jp_practice' | 'vn_practice';
-}
-
-export interface RoleplayTurn {
-  id: string;
-  speaker: 'ai' | 'user';
-  textJp: string;
-  reading?: string;
-  textVi?: string;
-  feedbackTip?: string;
-  naturalSuggestion?: string;
+  messages: QaMessage[];
+  updatedAt: number;
 }
 
 export interface KanjiDetail {

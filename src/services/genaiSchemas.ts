@@ -4,7 +4,6 @@ import {
   type AnalysisFilterKey,
   type AnalysisFilters,
   type DictionaryEntry,
-  type RoleplayScenario,
 } from '../types/dictionary';
 import { detectQueryIntelligence } from '../utils/queryIntelligence';
 
@@ -427,29 +426,22 @@ export const STUDY_ENTRY_SCHEMA: Schema = buildStudyEntrySchema({
   sac_thai: true,
 });
 
-export const ROLEPLAY_TURN_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    reply_jp: { type: Type.STRING },
-    reply_reading: { type: Type.STRING },
-    reply_vi: { type: Type.STRING },
-    feedback_tip: { type: Type.STRING },
-    natural_suggestion: { type: Type.STRING },
-  },
-  required: ['reply_jp', 'reply_reading', 'reply_vi', 'feedback_tip'],
-};
+export function buildQaSystemInstruction(
+  question: string,
+  contextEntry?: Pick<DictionaryEntry, 'tu_tieng_nhat' | 'cach_doc' | 'nghia_tieng_viet'> | null
+): string {
+  const intel = detectQueryIntelligence(question);
+  const contextNote = contextEntry
+    ? `\n- Mục từ người dùng đang xem trong từ điển: "${contextEntry.tu_tieng_nhat}" (${contextEntry.cach_doc}) — Nghĩa: "${contextEntry.nghia_tieng_viet}". Chỉ gắn liên hệ khi câu hỏi liên quan.`
+    : '';
 
-export function buildRoleplaySystemInstruction(scenario: RoleplayScenario): string {
-  const directionRule =
-    scenario.direction === 'vn_practice'
-      ? 'Người dùng đang tập nói TIẾNG VIỆT trong tình huống tại Việt Nam. Hãy nhập vai đối tác nói tiếng Việt tự nhiên ở reply_vi, ghi bản dịch tiếng Nhật tự nhiên ở reply_jp và cách đọc hiragana ở reply_reading, và viết feedback_tip bằng tiếng Nhật nhận xét về thanh điệu, cách xưng hô, từ ngữ.'
-      : 'Người dùng đang tập giao tiếp TIẾNG NHẬT. Hãy nhập vai đối tác trả lời tự nhiên (1–2 câu ngắn) ở reply_jp kèm reply_reading (hiragana) và reply_vi (dịch Việt). Ở feedback_tip, góp ý ngắn gọn 1–2 câu về mức độ lịch sự/tự nhiên của câu người dùng vừa nói; nếu có cách nói tự nhiên hơn, điền ngắn gọn vào natural_suggestion.';
-
-  return `Bạn là đối tác nhập vai trong tình huống: "${scenario.title}" (${scenario.subtitle}).
-Vai của bạn: ${scenario.partnerRole}. Mục tiêu người học: ${scenario.userGoal}.
-Tự động điều chỉnh độ khó phản hồi theo trình độ câu trả lời thực tế của người học.
-${directionRule}
-CHỈ trả về JSON hợp lệ theo schema.`;
+  return `Bạn là gia sư ngôn ngữ Nhật ↔ Việt chuyên sâu, trả lời rõ ràng, ngắn gọn, đi thẳng vào trọng tâm và dễ áp dụng ngay.
+- Ngữ cảnh tự nhận diện (${intel.summaryLabel}): ${intel.promptHint}${contextNote}
+- Ngôn ngữ trả lời:
+  + Nếu người dùng hỏi bằng tiếng Việt: giải thích bằng tiếng Việt rõ ràng; mọi câu/từ tiếng Nhật luôn kèm cách đọc Hiragana trong ngoặc khi cần (ví dụ: 承知しました（しょうちしました）) và dịch nghĩa sát ngữ cảnh.
+  + Nếu người dùng hỏi hoàn toàn bằng tiếng Nhật (ví dụ người Nhật học tiếng Việt): trả lời tự nhiên bằng tiếng Nhật và giải thích rõ thanh điệu, cách xưng hô, sắc thái Bắc–Nam của tiếng Việt.
+- Khi sửa câu, viết email/tin nhắn, hoặc phân biệt ngữ pháp/từ đồng nghĩa: trình bày bằng gạch đầu dòng súc tích, nêu rõ sự khác biệt sắc thái (thân mật / lịch sự / kính ngữ) và đưa 1–2 ví dụ thực tế.
+- Không mở bài dài dòng hay câu xã giao thừa; dùng tiêu đề ngắn (###) và danh sách rõ ràng.`;
 }
 
 export const HANDWRITING_SCHEMA: Schema = {

@@ -23,14 +23,14 @@ export function TopBar({
   const labels = isJaLocale
     ? {
         navDictionary: '辞書 · Từ điển',
-        navScenarios: '会話 · Tình huống',
+        navQa: 'AI質問 · Hỏi đáp',
         navFlashcards: '単語帳 · Flashcards',
         navApiKey: 'API Key',
         navGuide: 'ガイド',
       }
     : {
         navDictionary: 'Từ điển',
-        navScenarios: 'Tình huống',
+        navQa: 'Hỏi đáp AI',
         navFlashcards: 'Flashcards',
         navApiKey: 'API Key',
         navGuide: 'Hướng dẫn',
@@ -71,16 +71,16 @@ export function TopBar({
 
           <button
             type="button"
-            onClick={() => onSelectView('scenarios')}
-            aria-current={activeView === 'scenarios' ? 'page' : undefined}
+            onClick={() => onSelectView('qa')}
+            aria-current={activeView === 'qa' ? 'page' : undefined}
             className={`relative inline-flex h-full items-center transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C83E2B] rounded-sm ${
-              activeView === 'scenarios'
+              activeView === 'qa'
                 ? 'text-stone-950 dark:text-stone-50 font-semibold'
                 : 'text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100'
             }`}
           >
-            {labels.navScenarios}
-            {activeView === 'scenarios' && (
+            {labels.navQa}
+            {activeView === 'qa' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#C83E2B] dark:bg-[#E05A47]" />
             )}
           </button>

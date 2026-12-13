@@ -6,8 +6,8 @@ import {
   type AppView,
   type DictionaryEntry,
   type HistoryItem,
+  type QaThread,
   type RelatedVocabItem,
-  type ScenarioPhrase,
 } from './types/dictionary';
 import { SEED_HISTORY } from './data/seedHistory';
 import {
@@ -44,7 +44,7 @@ import { KanjiDetailModal } from './components/KanjiDetailModal';
 import { HandwritingModal } from './components/HandwritingModal';
 import { ImageOcrModal } from './components/ImageOcrModal';
 import { FlashcardsView } from './components/FlashcardsView';
-import { ScenariosView } from './components/ScenariosView';
+import { AskAiView } from './components/AskAiView';
 import { GuideModal } from './components/GuideModal';
 import { ApiKeyModal } from './components/ApiKeyModal';
 
@@ -72,6 +72,15 @@ export function App() {
   const [loadingSection, setLoadingSection] = useState<AnalysisFilterKey | null>(null);
   const [thinkingProgress, setThinkingProgress] = useState<ThinkingProgressSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Persistent AI Q&A threads
+  const [qaThreads, setQaThreads] = useState<QaThread[]>([]);
+  const [activeQaThreadId, setActiveQaThreadId] = useState<string | null>(null);
+  const [qaPrefill, setQaPrefill] = useState<{
+    text: string;
+    attachContext?: boolean;
+    nonce: number;
+  } | null>(null);
 
   // Modals
   const [kanjiModalState, setKanjiModalState] = useState<{
@@ -114,6 +123,7 @@ export function App() {
           savedFilters,
           savedDeepThinking,
           savedCollapsed,
+          savedQaThreads,
           existingHistory,
           seededFlag,
         ] = await Promise.all([
@@ -121,6 +131,7 @@ export function App() {
           getDbSetting<Partial<AnalysisFilters>>('analysis_filters'),
           getDbSetting<boolean>('deep_thinking'),
           getDbSetting<boolean>('history_collapsed'),
+          getDbSetting<QaThread[]>('qa_threads'),
           getAllHistoryFromDb(),
           getDbSetting<boolean>('seeded'),
         ]);
@@ -130,6 +141,9 @@ export function App() {
         if (savedTheme) setIsDark(savedTheme === 'dark');
         if (typeof savedDeepThinking === 'boolean') setDeepThinking(savedDeepThinking);
         if (typeof savedCollapsed === 'boolean') setIsHistoryCollapsed(savedCollapsed);
+        if (Array.isArray(savedQaThreads)) {
+          setQaThreads(savedQaThreads);
+        }
 
         if (savedFilters && typeof savedFilters === 'object') {
           setAnalysisFilters({
@@ -405,34 +419,37 @@ export function App() {
     );
   }, []);
 
-  const handleSaveScenarioPhrase = useCallback(
-    (phrase: ScenarioPhrase) => {
-      const entry: DictionaryEntry = {
-        tu_tieng_nhat: phrase.japanese,
-        cach_doc: phrase.reading,
-        am_han_viet: 'Không có',
-        nghia_tieng_viet: phrase.vietnamese,
-        loai_dau_vao: 'sentence',
-        tu_loai: phrase.register,
-        ghi_chu_hoc_tap: phrase.note,
-        giai_thich: [],
-      };
-      const record: HistoryItem = {
-        tu: phrase.japanese,
-        data: entry,
-        savedAt: Date.now(),
-        isFavorite: true,
-        tag: phrase.category === 'office_it' ? 'Công sở' : phrase.category === 'xkld_life' ? 'XKLĐ' : 'Hội thoại',
-      };
-      void putHistoryItemToDb(record);
-      setHistory((prev) => {
-        const withoutDup = prev.filter((item) => item.tu !== phrase.japanese);
-        return [...withoutDup, record];
+  const handleSaveQaThread = useCallback((updatedThread: QaThread) => {
+    setQaThreads((prev) => {
+      const without = prev.filter((t) => t.id !== updatedThread.id);
+      const next = [updatedThread, ...without].slice(0, 30);
+      void setDbSetting('qa_threads', next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteQaThread = useCallback(
+    (threadId: string) => {
+      setQaThreads((prev) => {
+        const next = prev.filter((t) => t.id !== threadId);
+        void setDbSetting('qa_threads', next);
+        return next;
       });
-      showNotice('Đã lưu mẫu câu vào sổ tay từ vựng.');
+      setActiveQaThreadId((prev) => (prev === threadId ? null : prev));
+      showNotice('Đã xóa cuộc hỏi đáp.');
     },
     [showNotice]
   );
+
+  const handleAskAiAboutEntry = useCallback((entry: DictionaryEntry) => {
+    setActiveQaThreadId(null);
+    setQaPrefill({
+      text: `Giải thích rõ hơn cách dùng thực tế và lưu ý khi sử dụng "${entry.tu_tieng_nhat}" (${entry.cach_doc}).`,
+      attachContext: true,
+      nonce: Date.now(),
+    });
+    setActiveView('qa');
+  }, []);
 
   const handleCancelSearch = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -633,8 +650,6 @@ export function App() {
     [history, activeKey]
   );
 
-  const savedWordSet = useMemo(() => new Set(history.map((h) => h.tu)), [history]);
-
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-stone-900 transition-colors dark:bg-[#111110] dark:text-stone-100">
       <TopBar
@@ -682,20 +697,23 @@ export function App() {
             onBackToDictionary={() => setActiveView('dictionary')}
             onNotify={showNotice}
           />
-        ) : activeView === 'scenarios' ? (
-          <ScenariosView
-            onInspectPhrase={(phraseQuery) => {
-              setQueryInput(phraseQuery);
-              executeSearch(phraseQuery);
+        ) : activeView === 'qa' ? (
+          <AskAiView
+            threads={qaThreads}
+            activeThreadId={activeQaThreadId}
+            activeEntry={activeEntry}
+            deepThinking={deepThinking}
+            onToggleDeepThinking={handleToggleDeepThinking}
+            prefillDraft={qaPrefill}
+            onSelectThread={setActiveQaThreadId}
+            onSaveThread={handleSaveQaThread}
+            onDeleteThread={handleDeleteQaThread}
+            onLookupTerm={(term) => {
+              setQueryInput(term);
+              executeSearch(term);
             }}
-            onSavePhrase={handleSaveScenarioPhrase}
-            savedWords={savedWordSet}
-            onOpenApiKeyModal={() =>
-              setApiKeyModal({
-                open: true,
-                reason: 'Nhập Google AI API key cá nhân để luyện hội thoại nhập vai với AI.',
-              })
-            }
+            onRequireApiKey={(reason) => setApiKeyModal({ open: true, reason })}
+            onNotify={showNotice}
           />
         ) : (
           <div
@@ -763,6 +781,7 @@ export function App() {
                   setQueryInput(term);
                   executeSearch(term);
                 }}
+                onAskAi={handleAskAiAboutEntry}
                 onNotify={showNotice}
               />
             </div>
